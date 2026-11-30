@@ -17,14 +17,18 @@ class NoDetector(Node):
 
         self.declare_parameter("caminho_repo", repo_padrao)
         self.declare_parameter("caminho_pesos", pesos_padrao)
-        self.declare_parameter("confianca_minima", 0.5)
-        self.declare_parameter("classes_aceitas", ["SOL"])
+        self.declare_parameter("confianca_minima", 0.52)
+        self.declare_parameter("iou_minimo", 0.45)
+        self.declare_parameter("classes_aceitas", ["NUVEM", "SOL"])        
         
         caminho_repo = self.get_parameter("caminho_repo").get_parameter_value().string_value
         caminho_pesos = self.get_parameter("caminho_pesos").get_parameter_value().string_value
         confianca_minima = self.get_parameter("confianca_minima").get_parameter_value().double_value
+        iou_minimo = (
+            self.get_parameter("iou_minimo").get_parameter_value().double_value
+        )
         classes_aceitas = self.get_parameter("classes_aceitas").get_parameter_value().string_array_value
-        self.detector = DetectorYolo(caminho_repo, caminho_pesos, confianca_minima, classes_aceitas)
+        self.detector = DetectorYolo(caminho_repo, caminho_pesos, confianca_minima, iou_minimo, classes_aceitas)
 
         
         self.publicador = self.create_publisher(Detection2DArray, "/visao/deteccoes", 1)

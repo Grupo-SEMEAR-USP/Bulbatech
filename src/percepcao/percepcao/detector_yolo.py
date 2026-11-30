@@ -1,19 +1,22 @@
+import os
 import pathlib
 
 import cv2 as cv
 import torch
 
-# Remendo: os pesos foram treinados no Windows e guardam um WindowsPath
-pathlib.WindowsPath = pathlib.PosixPath
+if os.name != "nt":
+    pathlib.WindowsPath = pathlib.PosixPath
 
 
 class DetectorYolo:
     """Detector neural sem estado. Entrada: quadro BGR. Saída: lista de tuplas
     (x_min, y_min, x_max, y_max, confianca, nome_classe)."""
 
-    def __init__(self, caminho_repo, caminho_pesos, confianca_minima=0.5, classes_aceitas=("SOL",)):
+    def __init__(self, caminho_repo, caminho_pesos, confianca_minima=0.5, iou_minimo=0.45,
+        classes_aceitas=("NUVEM", "SOL")):
         self.modelo = torch.hub.load(caminho_repo,"custom",caminho_pesos,source="local")
         self.modelo.conf = confianca_minima
+        self.modelo.iou = iou_minimo
         self.classes_aceitas = classes_aceitas
 
     def detecta(self, quadro):

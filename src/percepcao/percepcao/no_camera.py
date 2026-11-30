@@ -8,9 +8,24 @@ from cv_bridge import CvBridge
 class NoCamera(Node):
     def __init__(self):
         super().__init__("no_camera")
-        self.captura = cv.VideoCapture(0)
+        self.declare_parameter("indice_camera", 0)
+        self.declare_parameter("largura", 640)
+        self.declare_parameter("altura", 480)
+        self.declare_parameter("fps", 30.0)
+
+        indice = (
+            self.get_parameter("indice_camera").get_parameter_value().integer_value
+        )
+        largura = self.get_parameter("largura").get_parameter_value().integer_value
+        altura = self.get_parameter("altura").get_parameter_value().integer_value
+        fps = self.get_parameter("fps").get_parameter_value().double_value
+
+        self.captura = cv.VideoCapture(indice)
+        self.captura.set(cv.CAP_PROP_FRAME_WIDTH, largura)
+        self.captura.set(cv.CAP_PROP_FRAME_HEIGHT, altura)
+        
         self.publisher = self.create_publisher(Image, '/camera/imagem', 1)
-        self.timer = self.create_timer(1/30, self.publica)
+        self.timer = self.create_timer(1.0/fps, self.publica)
         self.bridge = CvBridge()
 
     def publica(self):

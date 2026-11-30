@@ -77,13 +77,15 @@ class NoControlador(Node):
 
     def ao_receber_comando(self, msg):
         """Trata PARAR, BUSCAR:SOL e BUSCAR:NUVEM em /controle/comando."""
-        comando = msg.data.strip()
+        comando = msg.data.strip().upper()
         if comando == "PARAR":
             self._entra_em_parado()
         elif comando == "BUSCAR:SOL":
             self._inicia_busca("SOL")
         elif comando == "BUSCAR:NUVEM":
             self._inicia_busca("NUVEM")
+        else:
+            self.get_logger().warning(f"Comando desconhecido em /controle/comando: '{comando}'")
 
     def _inicia_busca(self, classe):
         """Inicia uma busca por uma classe e vai para PROCURANDO."""
@@ -97,6 +99,7 @@ class NoControlador(Node):
         self.perdidas = 0
         self.ultima_deteccao_s = self.get_clock().now().nanoseconds / 1e9
         self._publica_status()
+        self._publica_pronto()
 
     def _entra_em_parado(self):
         """Zera /cmd_vel e volta ao modo PARADO."""
@@ -106,6 +109,7 @@ class NoControlador(Node):
         self.perto = False
         self.pub_cmd.publish(Twist())
         self._publica_status()
+        self._publica_pronto()
 
     def ao_receber_deteccoes(self, msg):
         """Filtra pela classe alvo, aplica EMA e atualiza travamento."""
