@@ -14,7 +14,11 @@ def generate_launch_description():
         executable="no_detector",
         name="no_detector",
         output="screen",
-        parameters=[{"confianca_minima": 0.6}],
+        parameters=[{
+                "confianca_minima": 0.52,
+                "iou_minimo": 0.45,
+                "classes_aceitas": ["NUVEM", "SOL"],
+            }],
     )
     no_controlador = Node(
         package="percepcao",
