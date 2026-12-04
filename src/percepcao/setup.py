@@ -1,6 +1,9 @@
-from setuptools import find_packages, setup
-import os
+"""Configuracao de instalacao do pacote ROS 2 percepcao."""
+
 from glob import glob
+import os
+
+from setuptools import find_packages, setup
 
 package_name = 'percepcao'
 

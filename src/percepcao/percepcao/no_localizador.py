@@ -45,51 +45,51 @@ class NoLocalizadorAlvo(Node):
 
     def __init__(self):
         """Declara parametros, publishers e assinaturas."""
-        super().__init__("no_localizador_alvo")
-        self.declare_parameter("lado_real_m", 0.0)
-        self.declare_parameter("foco_px", 0.0)
-        self.declare_parameter("centro_x_px", 320.0)
-        self.declare_parameter("centro_y_px", 240.0)
-        self.declare_parameter("classe_alvo_padrao", "")
-        self.declare_parameter("offset_x_m", 0.0)
-        self.declare_parameter("offset_y_m", 0.0)
-        self.declare_parameter("offset_z_m", 0.0)
+        super().__init__('no_localizador_alvo')
+        self.declare_parameter('lado_real_m', 0.0)
+        self.declare_parameter('foco_px', 0.0)
+        self.declare_parameter('centro_x_px', 320.0)
+        self.declare_parameter('centro_y_px', 240.0)
+        self.declare_parameter('classe_alvo_padrao', '')
+        self.declare_parameter('offset_x_m', 0.0)
+        self.declare_parameter('offset_y_m', 0.0)
+        self.declare_parameter('offset_z_m', 0.0)
         self._le_parametros()
 
         if self.lado_real_m <= 0.0 or self.foco_px <= 0.0:
             self.get_logger().warning(
-                "lado_real_m ou foco_px não calibrados (<= 0.0); /alvo/pose não será publicado."
+                'lado_real_m ou foco_px não calibrados (<= 0.0); /alvo/pose não será publicado.'
             )
 
-        self.pub_pose = self.create_publisher(PoseStamped, "/alvo/pose", 1)
-        self.pub_visivel = self.create_publisher(Bool, "/alvo/visivel", 1)
+        self.pub_pose = self.create_publisher(PoseStamped, '/alvo/pose', 1)
+        self.pub_visivel = self.create_publisher(Bool, '/alvo/visivel', 1)
         self.assinatura = self.create_subscription(
-            Detection2DArray, "/visao/deteccoes", self.ao_receber_deteccoes, 1
+            Detection2DArray, '/visao/deteccoes', self.ao_receber_deteccoes, 1
         )
         self.assinatura_comando = self.create_subscription(
-            String, "/controle/comando", self.ao_receber_comando, 10
+            String, '/controle/comando', self.ao_receber_comando, 10
         )
 
     def _le_parametros(self):
-        self.lado_real_m = self.get_parameter("lado_real_m").value
-        self.foco_px = self.get_parameter("foco_px").value
-        self.centro_x_px = self.get_parameter("centro_x_px").value
-        self.centro_y_px = self.get_parameter("centro_y_px").value
-        self.classe_alvo_padrao = self.get_parameter("classe_alvo_padrao").value
-        self.offset_x_m = self.get_parameter("offset_x_m").value
-        self.offset_y_m = self.get_parameter("offset_y_m").value
-        self.offset_z_m = self.get_parameter("offset_z_m").value
+        self.lado_real_m = self.get_parameter('lado_real_m').value
+        self.foco_px = self.get_parameter('foco_px').value
+        self.centro_x_px = self.get_parameter('centro_x_px').value
+        self.centro_y_px = self.get_parameter('centro_y_px').value
+        self.classe_alvo_padrao = self.get_parameter('classe_alvo_padrao').value
+        self.offset_x_m = self.get_parameter('offset_x_m').value
+        self.offset_y_m = self.get_parameter('offset_y_m').value
+        self.offset_z_m = self.get_parameter('offset_z_m').value
         self.classe_alvo = self.classe_alvo_padrao
 
     def ao_receber_comando(self, msg):
         """Atualiza a classe alvo com PARAR, BUSCAR:SOL e BUSCAR:NUVEM."""
         comando = msg.data.strip()
-        if comando == "PARAR":
+        if comando == 'PARAR':
             self.classe_alvo = self.classe_alvo_padrao
-        elif comando == "BUSCAR:SOL":
-            self.classe_alvo = "SOL"
-        elif comando == "BUSCAR:NUVEM":
-            self.classe_alvo = "NUVEM"
+        elif comando == 'BUSCAR:SOL':
+            self.classe_alvo = 'SOL'
+        elif comando == 'BUSCAR:NUVEM':
+            self.classe_alvo = 'NUVEM'
 
     def ao_receber_deteccoes(self, msg):
         """Publica a pose da deteccao da classe alvo ou marca o alvo como invisivel."""
@@ -138,5 +138,5 @@ def main(args=None):
             rclpy.shutdown()
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

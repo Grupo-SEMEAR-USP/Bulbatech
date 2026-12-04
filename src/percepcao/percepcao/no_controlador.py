@@ -1,12 +1,12 @@
 """No controlador de percepcao: busca alvo e segue com controle proporcional."""
 
-import rclpy
-from rclpy.node import Node
-from vision_msgs.msg import Detection2DArray
 from geometry_msgs.msg import PoseStamped
 from geometry_msgs.msg import Twist
+import rclpy
+from rclpy.node import Node
 from std_msgs.msg import Bool
 from std_msgs.msg import String
+from vision_msgs.msg import Detection2DArray
 
 
 def comando_seguindo_3d(x_m, z_m, ganho_angular_3d, velocidade_linear, zona_morta_x_m=0.0):
@@ -23,73 +23,73 @@ class NoControlador(Node):
 
     def __init__(self):
         """Declara parametros, estado, publishers e subscriptions."""
-        super().__init__("no_controlador")
-        self.declare_parameter("largura_imagem_px", 640.0)
-        self.declare_parameter("altura_imagem_px", 480.0)
-        self.declare_parameter("alfa_ema", 0.4)
-        self.declare_parameter("deteccoes_para_travar", 3)
-        self.declare_parameter("perdidos_para_soltar", 5)
-        self.declare_parameter("ganho_angular", 1.0)
-        self.declare_parameter("velocidade_linear", 0.1)
-        self.declare_parameter("limiar_perto_liga", 0.30)
-        self.declare_parameter("limiar_perto_desliga", 0.25)
-        self.declare_parameter("vel_busca_angular", 0.35)
-        self.declare_parameter("timeout_seguranca_s", 0.5)
+        super().__init__('no_controlador')
+        self.declare_parameter('largura_imagem_px', 640.0)
+        self.declare_parameter('altura_imagem_px', 480.0)
+        self.declare_parameter('alfa_ema', 0.4)
+        self.declare_parameter('deteccoes_para_travar', 3)
+        self.declare_parameter('perdidos_para_soltar', 5)
+        self.declare_parameter('ganho_angular', 1.0)
+        self.declare_parameter('velocidade_linear', 0.1)
+        self.declare_parameter('limiar_perto_liga', 0.30)
+        self.declare_parameter('limiar_perto_desliga', 0.25)
+        self.declare_parameter('vel_busca_angular', 0.35)
+        self.declare_parameter('timeout_seguranca_s', 0.5)
 
         self._carrega_parametros()
         self._declara_parametros_3d()
         self._inicia_estado()
 
-        self.pub_cmd = self.create_publisher(Twist, "/cmd_vel", 1)
-        self.pub_perto = self.create_publisher(Bool, "/alvo/pronto_para_garra", 1)
-        self.pub_status = self.create_publisher(String, "/controle/status", 1)
+        self.pub_cmd = self.create_publisher(Twist, '/cmd_vel', 1)
+        self.pub_perto = self.create_publisher(Bool, '/alvo/pronto_para_garra', 1)
+        self.pub_status = self.create_publisher(String, '/controle/status', 1)
         self.assinatura = self.create_subscription(
-            Detection2DArray, "/visao/deteccoes", self.ao_receber_deteccoes, 1)
+            Detection2DArray, '/visao/deteccoes', self.ao_receber_deteccoes, 1)
         self.assinatura_comando = self.create_subscription(
-            String, "/controle/comando", self.ao_receber_comando, 1)
+            String, '/controle/comando', self.ao_receber_comando, 1)
         self.assinatura_pose = self.create_subscription(
-            PoseStamped, "/alvo/pose", self.ao_receber_pose, 1)
+            PoseStamped, '/alvo/pose', self.ao_receber_pose, 1)
         self.timer_seguranca = self.create_timer(0.2, self.verifica_seguranca)
 
     def _carrega_parametros(self):
         """Le todos os parametros declarados para atributos."""
         self.largura_imagem_px = self.get_parameter(
-            "largura_imagem_px").get_parameter_value().double_value
+            'largura_imagem_px').get_parameter_value().double_value
         self.altura_imagem_px = self.get_parameter(
-            "altura_imagem_px").get_parameter_value().double_value
+            'altura_imagem_px').get_parameter_value().double_value
         self.alfa_ema = self.get_parameter(
-            "alfa_ema").get_parameter_value().double_value
+            'alfa_ema').get_parameter_value().double_value
         self.deteccoes_para_travar = self.get_parameter(
-            "deteccoes_para_travar").get_parameter_value().integer_value
+            'deteccoes_para_travar').get_parameter_value().integer_value
         self.perdidos_para_soltar = self.get_parameter(
-            "perdidos_para_soltar").get_parameter_value().integer_value
+            'perdidos_para_soltar').get_parameter_value().integer_value
         self.ganho_angular = self.get_parameter(
-            "ganho_angular").get_parameter_value().double_value
+            'ganho_angular').get_parameter_value().double_value
         self.velocidade_linear = self.get_parameter(
-            "velocidade_linear").get_parameter_value().double_value
+            'velocidade_linear').get_parameter_value().double_value
         self.limiar_perto_liga = self.get_parameter(
-            "limiar_perto_liga").get_parameter_value().double_value
+            'limiar_perto_liga').get_parameter_value().double_value
         self.limiar_perto_desliga = self.get_parameter(
-            "limiar_perto_desliga").get_parameter_value().double_value
+            'limiar_perto_desliga').get_parameter_value().double_value
         self.vel_busca_angular = self.get_parameter(
-            "vel_busca_angular").get_parameter_value().double_value
+            'vel_busca_angular').get_parameter_value().double_value
         self.timeout_seguranca_s = self.get_parameter(
-            "timeout_seguranca_s").get_parameter_value().double_value
+            'timeout_seguranca_s').get_parameter_value().double_value
 
     def _declara_parametros_3d(self):
         """Declara e le os parametros da navegacao 3D por /alvo/pose."""
-        self.declare_parameter("usar_pose_3d", True)
-        self.declare_parameter("distancia_captura_m", 0.0)
-        self.declare_parameter("ganho_angular_3d", 1.0)
-        self.declare_parameter("zona_morta_x_m", 0.0)
+        self.declare_parameter('usar_pose_3d', True)
+        self.declare_parameter('distancia_captura_m', 0.0)
+        self.declare_parameter('ganho_angular_3d', 1.0)
+        self.declare_parameter('zona_morta_x_m', 0.0)
         self.usar_pose_3d = self.get_parameter(
-            "usar_pose_3d").get_parameter_value().bool_value
+            'usar_pose_3d').get_parameter_value().bool_value
         self.distancia_captura_m = self.get_parameter(
-            "distancia_captura_m").get_parameter_value().double_value
+            'distancia_captura_m').get_parameter_value().double_value
         self.ganho_angular_3d = self.get_parameter(
-            "ganho_angular_3d").get_parameter_value().double_value
+            'ganho_angular_3d').get_parameter_value().double_value
         self.zona_morta_x_m = self.get_parameter(
-            "zona_morta_x_m").get_parameter_value().double_value
+            'zona_morta_x_m').get_parameter_value().double_value
 
     def _inicia_estado(self):
         """Zera o estado interno e inicia no modo PARADO."""
@@ -99,7 +99,7 @@ class NoControlador(Node):
         self.perdidas = 0
         self.travado = False
         self.perto = False
-        self.modo = "PARADO"
+        self.modo = 'PARADO'
         self.classe_alvo = None
         self.ultima_deteccao_s = self.get_clock().now().nanoseconds / 1e9
         self.pose_3d = None
@@ -122,19 +122,19 @@ class NoControlador(Node):
     def ao_receber_comando(self, msg):
         """Trata PARAR, BUSCAR:SOL e BUSCAR:NUVEM em /controle/comando."""
         comando = msg.data.strip().upper()
-        if comando == "PARAR":
+        if comando == 'PARAR':
             self._entra_em_parado()
-        elif comando == "BUSCAR:SOL":
-            self._inicia_busca("SOL")
-        elif comando == "BUSCAR:NUVEM":
-            self._inicia_busca("NUVEM")
+        elif comando == 'BUSCAR:SOL':
+            self._inicia_busca('SOL')
+        elif comando == 'BUSCAR:NUVEM':
+            self._inicia_busca('NUVEM')
         else:
             self.get_logger().warning(f"Comando desconhecido em /controle/comando: '{comando}'")
 
     def _inicia_busca(self, classe):
         """Inicia uma busca por uma classe e vai para PROCURANDO."""
         self.classe_alvo = classe
-        self.modo = "PROCURANDO"
+        self.modo = 'PROCURANDO'
         self.travado = False
         self.perto = False
         self.cx_filtrado = None
@@ -148,7 +148,7 @@ class NoControlador(Node):
 
     def _entra_em_parado(self):
         """Zera /cmd_vel e volta ao modo PARADO."""
-        self.modo = "PARADO"
+        self.modo = 'PARADO'
         self.classe_alvo = None
         self.travado = False
         self.perto = False
@@ -159,7 +159,7 @@ class NoControlador(Node):
 
     def ao_receber_deteccoes(self, msg):
         """Filtra pela classe alvo, aplica EMA e atualiza travamento."""
-        if self.modo == "PARADO":
+        if self.modo == 'PARADO':
             return
         self.ultima_deteccao_s = self.get_clock().now().nanoseconds / 1e9
         deteccoes = self._filtra_por_classe(msg.detections)
@@ -242,17 +242,17 @@ class NoControlador(Node):
             return
         cmd = Twist()
         if self.travado:
-            self.modo = "SEGUINDO"
+            self.modo = 'SEGUINDO'
             cmd = self._comando_seguindo()
         else:
-            self.modo = "PROCURANDO"
+            self.modo = 'PROCURANDO'
             cmd.angular.z = self.vel_busca_angular
         self.pub_cmd.publish(cmd)
         self._publica_status()
         self._publica_pronto()
 
     def _comando_seguindo(self):
-        """Controle proporcional em angular e avanco linear (3D ou 2D)."""
+        """Monta o Twist com controle proporcional angular e avanco linear (3D ou 2D)."""
         cmd = Twist()
         if self._pose_3d_ativa():
             linear_x, angular_z = comando_seguindo_3d(
@@ -270,18 +270,18 @@ class NoControlador(Node):
     def _chega_no_alvo(self):
         """Para o robo, avisa CHEGOU e volta ao modo PARADO."""
         self.pub_cmd.publish(Twist())
-        self.modo = "CHEGOU"
+        self.modo = 'CHEGOU'
         self._publica_status()
         self._publica_pronto()
         self._entra_em_parado()
 
     def verifica_seguranca(self):
         """Para por seguranca se a visao atrasar durante uma busca."""
-        if self.modo != "SEGUINDO" and self.modo != "PROCURANDO":
+        if self.modo != 'SEGUINDO' and self.modo != 'PROCURANDO':
             return
         agora = self.get_clock().now().nanoseconds / 1e9
         if agora - self.ultima_deteccao_s > self.timeout_seguranca_s:
-            self.get_logger().warning("Timeout da visao: parando por seguranca.")
+            self.get_logger().warning('Timeout da visao: parando por seguranca.')
             self._entra_em_parado()
 
     def _publica_status(self):
@@ -311,5 +311,5 @@ def main(args=None):
             rclpy.shutdown()
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

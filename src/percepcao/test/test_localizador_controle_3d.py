@@ -31,55 +31,55 @@ def _pose(cx_px, size_px, offset_x=0.0, offset_y=0.0, offset_z=0.0):
 
 def test_seleciona_sol_mesmo_com_nuvem_de_score_maior():
     """Escolhe SOL quando a NUVEM tem score maior."""
-    sol = _deteccao("SOL", 0.75)
-    nuvem = _deteccao("NUVEM", 0.95)
-    assert seleciona_deteccao([nuvem, sol], "SOL") is sol
+    sol = _deteccao('SOL', 0.75)
+    nuvem = _deteccao('NUVEM', 0.95)
+    assert seleciona_deteccao([nuvem, sol], 'SOL') is sol
 
 
 def test_seleciona_nuvem_mesmo_com_sol_de_score_maior():
     """Escolhe NUVEM quando o SOL tem score maior."""
-    sol = _deteccao("SOL", 0.95)
-    nuvem = _deteccao("NUVEM", 0.75)
-    assert seleciona_deteccao([sol, nuvem], "NUVEM") is nuvem
+    sol = _deteccao('SOL', 0.95)
+    nuvem = _deteccao('NUVEM', 0.75)
+    assert seleciona_deteccao([sol, nuvem], 'NUVEM') is nuvem
 
 
 def test_seleciona_maior_score_da_classe():
     """Entre duas da mesma classe, escolhe a de maior score."""
-    fraca = _deteccao("SOL", 0.71)
-    forte = _deteccao("SOL", 0.90)
-    assert seleciona_deteccao([fraca, forte], "SOL") is forte
+    fraca = _deteccao('SOL', 0.71)
+    forte = _deteccao('SOL', 0.90)
+    assert seleciona_deteccao([fraca, forte], 'SOL') is forte
 
 
 def test_seleciona_none_sem_classe_alvo_presente():
     """Retorna None quando a classe buscada nao aparece."""
-    nuvem = _deteccao("NUVEM", 0.95)
-    assert seleciona_deteccao([nuvem], "SOL") is None
+    nuvem = _deteccao('NUVEM', 0.95)
+    assert seleciona_deteccao([nuvem], 'SOL') is None
 
 
 def test_seleciona_none_sem_deteccoes():
     """Retorna None para lista vazia."""
-    assert seleciona_deteccao([], "SOL") is None
+    assert seleciona_deteccao([], 'SOL') is None
 
 
 def test_seleciona_qualquer_classe_com_alvo_vazio():
     """Aceita qualquer classe quando classe_alvo e vazia."""
-    sol = _deteccao("SOL", 0.75)
-    nuvem = _deteccao("NUVEM", 0.95)
-    assert seleciona_deteccao([sol, nuvem], "") is nuvem
+    sol = _deteccao('SOL', 0.75)
+    nuvem = _deteccao('NUVEM', 0.95)
+    assert seleciona_deteccao([sol, nuvem], '') is nuvem
 
 
 def test_seleciona_qualquer_classe_com_alvo_none():
     """Aceita qualquer classe quando classe_alvo e None."""
-    sol = _deteccao("SOL", 0.95)
-    nuvem = _deteccao("NUVEM", 0.75)
+    sol = _deteccao('SOL', 0.95)
+    nuvem = _deteccao('NUVEM', 0.75)
     assert seleciona_deteccao([sol, nuvem], None) is sol
 
 
 def test_seleciona_ignora_deteccao_sem_resultados():
     """Ignora deteccoes sem hipoteses."""
     vazia = SimpleNamespace(results=[])
-    sol = _deteccao("SOL", 0.80)
-    assert seleciona_deteccao([vazia, sol], "SOL") is sol
+    sol = _deteccao('SOL', 0.80)
+    assert seleciona_deteccao([vazia, sol], 'SOL') is sol
 
 
 def test_pose_pinhole_valores_conhecidos():
