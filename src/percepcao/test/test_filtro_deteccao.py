@@ -1,4 +1,5 @@
-"""Testes unitários da função pura ``deteccao_valida``.
+"""
+Testes unitários da função pura ``deteccao_valida``.
 
 Cobrem detecções válidas de ``NUVEM`` e ``SOL`` em diferentes
 distâncias e ângulos, além da rejeição por proporção, área mínima,
