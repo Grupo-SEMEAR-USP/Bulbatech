@@ -1,8 +1,11 @@
+"""Launch da visao: camera, detector, controlador e localizador."""
+
 from launch import LaunchDescription
 from launch_ros.actions import Node
 
 
 def generate_launch_description():
+    """Monta a descricao de launch com os quatro nos de percepcao."""
     no_camera = Node(
         package="percepcao",
         executable="no_camera",
@@ -14,7 +17,11 @@ def generate_launch_description():
         executable="no_detector",
         name="no_detector",
         output="screen",
-        parameters=[{"confianca_minima": 0.6}],
+        parameters=[{
+            "confianca_minima": 0.70,
+            "iou_minimo": 0.45,
+            "classes_aceitas": ["NUVEM", "SOL"],
+        }],
     )
     no_controlador = Node(
         package="percepcao",
