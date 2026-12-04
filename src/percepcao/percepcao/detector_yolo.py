@@ -1,3 +1,5 @@
+"""Detector YOLOv5 usado pelo no_detector."""
+
 import os
 import pathlib
 
@@ -9,16 +11,24 @@ if os.name != "nt":
 
 
 class DetectorYolo:
-    """Detector neural sem estado. Entrada: quadro BGR. Saída: lista de tuplas
-    (x_min, y_min, x_max, y_max, confianca, nome_classe)."""
+    """Detector neural sem estado.
 
-    def __init__(self, caminho_repo, caminho_pesos, confianca_minima=0.52, iou_minimo=0.45, classes_aceitas=("NUVEM","SOL",)):
-        self.modelo = torch.hub.load(caminho_repo,"custom",caminho_pesos,source="local")
+    Entrada: quadro BGR. Saída: lista de tuplas
+    (x_min, y_min, x_max, y_max, confianca, nome_classe).
+    """
+
+    def __init__(
+        self, caminho_repo, caminho_pesos, confianca_minima=0.52, iou_minimo=0.45,
+        classes_aceitas=("NUVEM", "SOL",),
+    ):
+        """Carrega o modelo YOLOv5 local e aplica os limiares de confianca e IoU."""
+        self.modelo = torch.hub.load(caminho_repo, "custom", caminho_pesos, source="local")
         self.modelo.conf = confianca_minima
         self.modelo.iou = iou_minimo
         self.classes_aceitas = tuple(classes_aceitas)
 
     def detecta(self, quadro):
+        """Retorna as deteccoes do quadro que pertencem as classes aceitas."""
         imagem_rgb = cv.cvtColor(quadro, cv.COLOR_BGR2RGB)
         resultados = self.modelo(imagem_rgb)
         caixas = resultados.xyxy[0]
