@@ -3,9 +3,19 @@
 import rclpy
 from rclpy.node import Node
 from vision_msgs.msg import Detection2DArray
+from geometry_msgs.msg import PoseStamped
 from geometry_msgs.msg import Twist
 from std_msgs.msg import Bool
 from std_msgs.msg import String
+
+
+def comando_seguindo_3d(x_m, z_m, ganho_angular_3d, velocidade_linear, zona_morta_x_m=0.0):
+    """Calcula (linear_x, angular_z) a partir da posicao (x, z) relativa a garra."""
+    if abs(x_m) <= zona_morta_x_m:
+        return (velocidade_linear, 0.0)
+    # Erro angular aproximado por x / z (tangente do angulo ate o alvo).
+    erro_angular = x_m / max(z_m, 1e-3)
+    return (velocidade_linear, -ganho_angular_3d * erro_angular)
 
 
 class NoControlador(Node):
@@ -27,6 +37,7 @@ class NoControlador(Node):
         self.declare_parameter("timeout_seguranca_s", 0.5)
 
         self._carrega_parametros()
+        self._declara_parametros_3d()
         self._inicia_estado()
 
         self.pub_cmd = self.create_publisher(Twist, "/cmd_vel", 1)
@@ -36,6 +47,8 @@ class NoControlador(Node):
             Detection2DArray, "/visao/deteccoes", self.ao_receber_deteccoes, 1)
         self.assinatura_comando = self.create_subscription(
             String, "/controle/comando", self.ao_receber_comando, 1)
+        self.assinatura_pose = self.create_subscription(
+            PoseStamped, "/alvo/pose", self.ao_receber_pose, 1)
         self.timer_seguranca = self.create_timer(0.2, self.verifica_seguranca)
 
     def _carrega_parametros(self):
@@ -63,6 +76,21 @@ class NoControlador(Node):
         self.timeout_seguranca_s = self.get_parameter(
             "timeout_seguranca_s").get_parameter_value().double_value
 
+    def _declara_parametros_3d(self):
+        """Declara e le os parametros da navegacao 3D por /alvo/pose."""
+        self.declare_parameter("usar_pose_3d", True)
+        self.declare_parameter("distancia_captura_m", 0.0)
+        self.declare_parameter("ganho_angular_3d", 1.0)
+        self.declare_parameter("zona_morta_x_m", 0.0)
+        self.usar_pose_3d = self.get_parameter(
+            "usar_pose_3d").get_parameter_value().bool_value
+        self.distancia_captura_m = self.get_parameter(
+            "distancia_captura_m").get_parameter_value().double_value
+        self.ganho_angular_3d = self.get_parameter(
+            "ganho_angular_3d").get_parameter_value().double_value
+        self.zona_morta_x_m = self.get_parameter(
+            "zona_morta_x_m").get_parameter_value().double_value
+
     def _inicia_estado(self):
         """Zera o estado interno e inicia no modo PARADO."""
         self.cx_filtrado = None
@@ -74,6 +102,22 @@ class NoControlador(Node):
         self.modo = "PARADO"
         self.classe_alvo = None
         self.ultima_deteccao_s = self.get_clock().now().nanoseconds / 1e9
+        self.pose_3d = None
+        self.ultima_pose_s = 0.0
+
+    def ao_receber_pose(self, msg):
+        """Guarda a ultima posicao do alvo relativa a garra vinda de /alvo/pose."""
+        self.pose_3d = msg.pose.position
+        self.ultima_pose_s = self.get_clock().now().nanoseconds / 1e9
+
+    def _pose_3d_ativa(self):
+        """Indica se ha uma pose 3D recente e valida para usar no controle."""
+        if not self.usar_pose_3d or self.pose_3d is None:
+            return False
+        if self.pose_3d.z <= 0.0:
+            return False
+        agora = self.get_clock().now().nanoseconds / 1e9
+        return (agora - self.ultima_pose_s) <= self.timeout_seguranca_s
 
     def ao_receber_comando(self, msg):
         """Trata PARAR, BUSCAR:SOL e BUSCAR:NUVEM em /controle/comando."""
@@ -95,6 +139,7 @@ class NoControlador(Node):
         self.tamanho_filtrado = None
         self.consecutivas = 0
         self.perdidas = 0
+        self.pose_3d = None
         self.ultima_deteccao_s = self.get_clock().now().nanoseconds / 1e9
         self._publica_status()
 
@@ -104,6 +149,7 @@ class NoControlador(Node):
         self.classe_alvo = None
         self.travado = False
         self.perto = False
+        self.pose_3d = None
         self.pub_cmd.publish(Twist())
         self._publica_status()
 
@@ -157,11 +203,22 @@ class NoControlador(Node):
             self.travado = True
 
     def _atualiza_perto(self):
-        """Aplica histerese para marcar se o alvo esta perto."""
+        """Marca se o alvo esta perto pela pose 3D ou pela histerese 2D."""
+        if self._pose_3d_ativa() and self.distancia_captura_m > 0.0:
+            self.perto = self._perto_por_pose_3d()
+            return
         if self.tamanho_filtrado > self.limiar_perto_liga:
             self.perto = True
         elif self.tamanho_filtrado < self.limiar_perto_desliga:
             self.perto = False
+
+    def _perto_por_pose_3d(self):
+        """Indica se o alvo esta na distancia de captura e alinhado com a garra."""
+        if self.pose_3d.z > self.distancia_captura_m:
+            return False
+        if self.zona_morta_x_m > 0.0:
+            return abs(self.pose_3d.x) <= self.zona_morta_x_m
+        return True
 
     def registra_perda(self):
         """Conta perdas e solta o alvo apos o limite de perdas."""
@@ -191,8 +248,15 @@ class NoControlador(Node):
         self._publica_pronto()
 
     def _comando_seguindo(self):
-        """Controle proporcional em angular e avanco linear."""
+        """Controle proporcional em angular e avanco linear (3D ou 2D)."""
         cmd = Twist()
+        if self._pose_3d_ativa():
+            linear_x, angular_z = comando_seguindo_3d(
+                self.pose_3d.x, self.pose_3d.z, self.ganho_angular_3d,
+                self.velocidade_linear, self.zona_morta_x_m)
+            cmd.linear.x = linear_x
+            cmd.angular.z = angular_z
+            return cmd
         erro = (self.cx_filtrado - self.largura_imagem_px / 2) / \
             (self.largura_imagem_px / 2)
         cmd.angular.z = -self.ganho_angular * erro

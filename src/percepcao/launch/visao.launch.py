@@ -34,6 +34,12 @@ def generate_launch_description():
         executable="no_localizador",
         name="no_localizador",
         output="screen",
-        parameters=[{"lado_real_m": 0.03, "foco_px": 0.0}]
+        parameters=[{
+            "lado_real_m": 0.03,
+            "foco_px": 0.0,
+            "offset_x_m": 0.0,
+            "offset_y_m": 0.0,
+            "offset_z_m": 0.0,
+        }],
     )
     return LaunchDescription([no_camera, no_detector, no_controlador, no_localizador])
