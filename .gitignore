@@ -49,3 +49,6 @@ src/compV
 # Kiro local
 .kiro/
 .kiroignore
+
+# Graphify (grafo gerado da base de codigo)
+graphify-out/
