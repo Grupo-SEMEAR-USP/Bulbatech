@@ -57,3 +57,8 @@ graphify-out/
 weights_backup/
 resumo_*.md
 report_kiro.md
+
+# Backups locais de pesos e resumos de sessao
+weights_backup/
+resumo_*.md
+report_kiro.md

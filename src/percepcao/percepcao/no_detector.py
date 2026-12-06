@@ -11,7 +11,6 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
-from percepcao.detector_yolo import DetectorYolo
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
@@ -155,6 +154,8 @@ class NoDetector(Node):
             .get_parameter_value()
             .double_value
         )
+
+        from percepcao.detector_yolo import DetectorYolo
 
         self.detector = DetectorYolo(
             caminho_repo,
