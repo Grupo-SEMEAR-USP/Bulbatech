@@ -18,7 +18,7 @@ def generate_launch_description():
         name='no_detector',
         output='screen',
         parameters=[{
-            'confianca_minima': 0.70,
+            'confianca_minima': 0.60,
             'iou_minimo': 0.45,
             'classes_aceitas': ['NUVEM', 'SOL'],
         }],

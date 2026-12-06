@@ -101,7 +101,7 @@ class NoDetector(Node):
 
         self.declare_parameter('caminho_repo', repo_padrao)
         self.declare_parameter('caminho_pesos', pesos_padrao)
-        self.declare_parameter('confianca_minima', 0.70)
+        self.declare_parameter('confianca_minima', 0.60)
         self.declare_parameter('iou_minimo', 0.45)
         self.declare_parameter('classes_aceitas', ['NUVEM', 'SOL'])
         self.declare_parameter('aspect_ratio_min', 0.60)
