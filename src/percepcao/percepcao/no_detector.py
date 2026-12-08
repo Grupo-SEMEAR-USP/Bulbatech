@@ -9,8 +9,8 @@ fora dos limites esperados para os alvos ``NUVEM`` e ``SOL``.
 
 import os
 
-from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
+from percepcao.visao_tools import resolve_path
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
@@ -92,14 +92,9 @@ class NoDetector(Node):
         """Declara parâmetros, cria o detector e os tópicos do nó."""
         super().__init__('no_detector')
         self.bridge = CvBridge()
-        pkg_share = get_package_share_directory('percepcao')
-        pesos_padrao = os.path.join(pkg_share, 'weights', 'best.pt')
-        repo_padrao = os.environ.get(
-            'YOLOV5_REPO', os.path.expanduser('~/yolov5')
-        )
 
-        self.declare_parameter('caminho_repo', repo_padrao)
-        self.declare_parameter('caminho_pesos', pesos_padrao)
+        self.declare_parameter('caminho_repo', '')
+        self.declare_parameter('caminho_pesos', 'weights/best.pt')
         self.declare_parameter('confianca_minima', 0.60)
         self.declare_parameter('iou_minimo', 0.45)
         self.declare_parameter('classes_aceitas', ['NUVEM', 'SOL'])
@@ -108,16 +103,23 @@ class NoDetector(Node):
         self.declare_parameter('area_min_norm', 0.0004)
         self.declare_parameter('y_min_norm', 0.20)
 
-        caminho_repo = (
+        caminho_repo_param = (
             self.get_parameter('caminho_repo')
             .get_parameter_value()
             .string_value
         )
-        caminho_pesos = (
+        caminho_pesos_param = (
             self.get_parameter('caminho_pesos')
             .get_parameter_value()
             .string_value
         )
+
+        repo_bruto = caminho_repo_param or os.environ.get(
+            'YOLOV5_REPO', '~/yolov5'
+        )
+        caminho_repo = resolve_path(repo_bruto)
+        caminho_pesos = resolve_path(caminho_pesos_param)
+
         confianca_minima = (
             self.get_parameter('confianca_minima')
             .get_parameter_value()
