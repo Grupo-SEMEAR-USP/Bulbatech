@@ -99,11 +99,25 @@ class NoControlador(Node):
         self.perdidas = 0
         self.travado = False
         self.perto = False
-        self.modo = 'PARADO'
+        self.modo = None
+        self._altera_modo('PARADO')
         self.classe_alvo = None
         self.ultima_deteccao_s = self.get_clock().now().nanoseconds / 1e9
         self.pose_3d = None
         self.ultima_pose_s = 0.0
+
+    def _altera_modo(self, novo_modo):
+        """Altera o modo e registra a transição."""
+        modo_anterior = self.modo
+        if modo_anterior == novo_modo:
+            return
+        self.modo = novo_modo
+        if modo_anterior is None:
+            self.get_logger().info(f'Estado inicial: {novo_modo}')
+            return
+        self.get_logger().info(
+            f'Transição de estado: {modo_anterior} -> {novo_modo}'
+        )
 
     def ao_receber_pose(self, msg):
         """Guarda a ultima posicao do alvo relativa a garra vinda de /alvo/pose."""
@@ -122,6 +136,9 @@ class NoControlador(Node):
     def ao_receber_comando(self, msg):
         """Trata PARAR, BUSCAR:SOL e BUSCAR:NUVEM em /controle/comando."""
         comando = msg.data.strip().upper()
+        self.get_logger().info(
+            f'Comando recebido em /controle/comando: {comando}'
+        )
         if comando == 'PARAR':
             self._entra_em_parado()
         elif comando == 'BUSCAR:SOL':
@@ -129,12 +146,14 @@ class NoControlador(Node):
         elif comando == 'BUSCAR:NUVEM':
             self._inicia_busca('NUVEM')
         else:
-            self.get_logger().warning(f"Comando desconhecido em /controle/comando: '{comando}'")
+            self.get_logger().warning(
+                f'Comando desconhecido em /controle/comando: {comando}'
+            )
 
     def _inicia_busca(self, classe):
         """Inicia uma busca por uma classe e vai para PROCURANDO."""
         self.classe_alvo = classe
-        self.modo = 'PROCURANDO'
+        self._altera_modo('PROCURANDO')
         self.travado = False
         self.perto = False
         self.cx_filtrado = None
@@ -148,7 +167,7 @@ class NoControlador(Node):
 
     def _entra_em_parado(self):
         """Zera /cmd_vel e volta ao modo PARADO."""
-        self.modo = 'PARADO'
+        self._altera_modo('PARADO')
         self.classe_alvo = None
         self.travado = False
         self.perto = False
@@ -242,10 +261,10 @@ class NoControlador(Node):
             return
         cmd = Twist()
         if self.travado:
-            self.modo = 'SEGUINDO'
+            self._altera_modo('SEGUINDO')
             cmd = self._comando_seguindo()
         else:
-            self.modo = 'PROCURANDO'
+            self._altera_modo('PROCURANDO')
             cmd.angular.z = self.vel_busca_angular
         self.pub_cmd.publish(cmd)
         self._publica_status()
@@ -270,7 +289,7 @@ class NoControlador(Node):
     def _chega_no_alvo(self):
         """Para o robo, avisa CHEGOU e volta ao modo PARADO."""
         self.pub_cmd.publish(Twist())
-        self.modo = 'CHEGOU'
+        self._altera_modo('CHEGOU')
         self._publica_status()
         self._publica_pronto()
         self._entra_em_parado()

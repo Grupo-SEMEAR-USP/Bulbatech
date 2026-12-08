@@ -31,10 +31,25 @@ class NoCamera(Node):
 
         if not self.captura.isOpened():
             self.get_logger().error(f'Nao foi possivel abrir a camera {indice}.')
+        else:
+            self._registra_resolucao(largura, altura)
 
         self.publisher = self.create_publisher(Image, '/camera/imagem', 1)
         self.timer = self.create_timer(1.0 / fps, self.publica)
         self.bridge = CvBridge()
+
+    def _registra_resolucao(self, largura_configurada, altura_configurada):
+        """Registra a resolução real entregue pela câmera."""
+        largura_real = int(self.captura.get(cv.CAP_PROP_FRAME_WIDTH))
+        altura_real = int(self.captura.get(cv.CAP_PROP_FRAME_HEIGHT))
+        mensagem = (
+            f'Resolução configurada: {largura_configurada}x{altura_configurada}; '
+            f'real: {largura_real}x{altura_real}.'
+        )
+        if largura_real == largura_configurada and altura_real == altura_configurada:
+            self.get_logger().info(mensagem)
+        else:
+            self.get_logger().warning(mensagem)
 
     def publica(self):
         """Le um quadro da camera e publica em /camera/imagem."""

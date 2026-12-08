@@ -1,11 +1,4 @@
-"""
-Nó ROS 2 de detecção visual.
-
-Lê quadros de ``/camera/imagem``, roda o detector YOLOv5 e publica as
-detecções válidas em ``/visao/deteccoes``. Um filtro geométrico de
-pós-detecção descarta caixas com proporção, área ou posição vertical
-fora dos limites esperados para os alvos ``NUVEM`` e ``SOL``.
-"""
+"""Publica detecções visuais válidas usando o detector YOLOv5."""
 
 import os
 
@@ -33,29 +26,7 @@ def deteccao_valida(
     area_min_norm,
     y_min_norm,
 ):
-    """
-    Decide se uma caixa delimitadora passa no filtro geométrico.
-
-    Recebe a caixa em pixels (``xyxy``) e as dimensões do quadro e
-    retorna ``True`` apenas quando a detecção respeita todos os limites:
-    proporção largura/altura entre ``aspect_ratio_min`` e
-    ``aspect_ratio_max``, área normalizada (fração do quadro) de no
-    mínimo ``area_min_norm`` e borda superior abaixo de ``y_min_norm``.
-    Caixas com largura, altura ou dimensões do quadro não positivas são
-    sempre rejeitadas.
-
-    :param x_min: Coordenada X da borda esquerda, em pixels.
-    :param y_min: Coordenada Y da borda superior, em pixels.
-    :param x_max: Coordenada X da borda direita, em pixels.
-    :param y_max: Coordenada Y da borda inferior, em pixels.
-    :param largura_img: Largura do quadro, em pixels.
-    :param altura_img: Altura do quadro, em pixels.
-    :param aspect_ratio_min: Proporção largura/altura mínima aceita.
-    :param aspect_ratio_max: Proporção largura/altura máxima aceita.
-    :param area_min_norm: Área mínima como fração da área do quadro.
-    :param y_min_norm: Borda superior mínima como fração da altura.
-    :returns: ``True`` se a detecção for válida, ``False`` caso contrário.
-    """
+    """Retorna se uma caixa passa pelo filtro geométrico."""
     largura = x_max - x_min
     altura = y_max - y_min
     if largura <= 0 or altura <= 0:
@@ -79,20 +50,19 @@ def deteccao_valida(
 
 
 class NoDetector(Node):
-    """
-    Nó que publica detecções visuais filtradas em ``/visao/deteccoes``.
-
-    Declara os parâmetros do detector YOLOv5 e do filtro geométrico de
-    pós-detecção, instancia o :class:`DetectorYolo` e, a cada quadro
-    recebido, publica somente as caixas que passam em
-    :func:`deteccao_valida`.
-    """
+    """Publica detecções filtradas em ``/visao/deteccoes``."""
 
     def __init__(self):
-        """Declara parâmetros, cria o detector e os tópicos do nó."""
+        """Declara parâmetros e inicia o detector."""
         super().__init__('no_detector')
         self.bridge = CvBridge()
+        self._declara_parametros()
+        parametros = self._carrega_parametros()
+        self._cria_detector(*parametros)
+        self._cria_comunicacao()
 
+    def _declara_parametros(self):
+        """Declara os parâmetros do detector e do filtro."""
         self.declare_parameter('caminho_repo', '')
         self.declare_parameter('caminho_pesos', 'weights/best.pt')
         self.declare_parameter('confianca_minima', 0.60)
@@ -102,61 +72,39 @@ class NoDetector(Node):
         self.declare_parameter('aspect_ratio_max', 1.65)
         self.declare_parameter('area_min_norm', 0.0004)
         self.declare_parameter('y_min_norm', 0.20)
+        self.declare_parameter('intervalo_log_s', 2.0)
 
-        caminho_repo_param = (
-            self.get_parameter('caminho_repo')
-            .get_parameter_value()
-            .string_value
-        )
-        caminho_pesos_param = (
-            self.get_parameter('caminho_pesos')
-            .get_parameter_value()
-            .string_value
-        )
+    def _valor_parametro(self, nome):
+        """Retorna o valor ROS 2 de um parâmetro."""
+        return self.get_parameter(nome).get_parameter_value()
 
-        repo_bruto = caminho_repo_param or os.environ.get(
-            'YOLOV5_REPO', '~/yolov5'
-        )
-        caminho_repo = resolve_path(repo_bruto)
-        caminho_pesos = resolve_path(caminho_pesos_param)
-
-        confianca_minima = (
-            self.get_parameter('confianca_minima')
-            .get_parameter_value()
-            .double_value
-        )
-        iou_minimo = (
-            self.get_parameter('iou_minimo')
-            .get_parameter_value()
-            .double_value
-        )
-        classes_aceitas = (
-            self.get_parameter('classes_aceitas')
-            .get_parameter_value()
-            .string_array_value
+    def _carrega_parametros(self):
+        """Carrega os parâmetros usados pelo detector."""
+        caminho_repo = self._valor_parametro('caminho_repo').string_value
+        caminho_pesos = self._valor_parametro('caminho_pesos').string_value
+        repo_bruto = caminho_repo or os.environ.get('YOLOV5_REPO', '~/yolov5')
+        self.aspect_ratio_min = self._valor_parametro('aspect_ratio_min').double_value
+        self.aspect_ratio_max = self._valor_parametro('aspect_ratio_max').double_value
+        self.area_min_norm = self._valor_parametro('area_min_norm').double_value
+        self.y_min_norm = self._valor_parametro('y_min_norm').double_value
+        self.intervalo_log_s = self._valor_parametro('intervalo_log_s').double_value
+        return (
+            resolve_path(repo_bruto),
+            resolve_path(caminho_pesos),
+            self._valor_parametro('confianca_minima').double_value,
+            self._valor_parametro('iou_minimo').double_value,
+            self._valor_parametro('classes_aceitas').string_array_value,
         )
 
-        self.aspect_ratio_min = (
-            self.get_parameter('aspect_ratio_min')
-            .get_parameter_value()
-            .double_value
-        )
-        self.aspect_ratio_max = (
-            self.get_parameter('aspect_ratio_max')
-            .get_parameter_value()
-            .double_value
-        )
-        self.area_min_norm = (
-            self.get_parameter('area_min_norm')
-            .get_parameter_value()
-            .double_value
-        )
-        self.y_min_norm = (
-            self.get_parameter('y_min_norm')
-            .get_parameter_value()
-            .double_value
-        )
-
+    def _cria_detector(
+        self,
+        caminho_repo,
+        caminho_pesos,
+        confianca_minima,
+        iou_minimo,
+        classes_aceitas,
+    ):
+        """Cria o detector YOLOv5."""
         from percepcao.detector_yolo import DetectorYolo
 
         self.detector = DetectorYolo(
@@ -167,6 +115,8 @@ class NoDetector(Node):
             classes_aceitas,
         )
 
+    def _cria_comunicacao(self):
+        """Cria o publicador e a assinatura do nó."""
         self.publicador = self.create_publisher(
             Detection2DArray, '/visao/deteccoes', 1
         )
@@ -175,23 +125,28 @@ class NoDetector(Node):
         )
 
     def ao_receber_quadro(self, msg):
-        """
-        Processa um quadro e publica as detecções válidas.
-
-        Converte a imagem para OpenCV, roda o detector e monta uma
-        mensagem :class:`Detection2DArray` apenas com as caixas aprovadas
-        pelo filtro geométrico de pós-detecção.
-
-        :param msg: Mensagem de imagem recebida em ``/camera/imagem``.
-        """
+        """Processa um quadro e publica as detecções válidas."""
         quadro = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
         altura_img, largura_img = quadro.shape[:2]
         deteccoes = self.detector.detecta(quadro)
+        validas, descartadas = self._filtra_deteccoes(
+            deteccoes, largura_img, altura_img
+        )
 
         saida = Detection2DArray()
         saida.header = msg.header
-        for x_min, y_min, x_max, y_max, confianca, nome in deteccoes:
-            if not deteccao_valida(
+        for dados in validas:
+            saida.detections.append(self._monta_deteccao(dados))
+        self.publicador.publish(saida)
+        self._registra_resultado(validas, descartadas)
+
+    def _filtra_deteccoes(self, deteccoes, largura_img, altura_img):
+        """Separa as detecções válidas e conta descartes."""
+        validas = []
+        descartadas = 0
+        for dados in deteccoes:
+            x_min, y_min, x_max, y_max, _, _ = dados
+            valida = deteccao_valida(
                 x_min,
                 y_min,
                 x_max,
@@ -202,32 +157,55 @@ class NoDetector(Node):
                 self.aspect_ratio_max,
                 self.area_min_norm,
                 self.y_min_norm,
-            ):
-                continue
+            )
+            if valida:
+                validas.append(dados)
+            else:
+                descartadas += 1
+        return validas, descartadas
 
-            det = Detection2D()
-            det.bbox.center.position.x = (x_max + x_min) / 2
-            det.bbox.center.position.y = (y_max + y_min) / 2
-            det.bbox.center.theta = 0.0
-            det.bbox.size_x = abs(x_max - x_min)
-            det.bbox.size_y = abs(y_max - y_min)
+    def _monta_deteccao(self, dados):
+        """Monta uma mensagem para uma detecção válida."""
+        x_min, y_min, x_max, y_max, confianca, nome = dados
+        deteccao = Detection2D()
+        deteccao.bbox.center.position.x = (x_max + x_min) / 2
+        deteccao.bbox.center.position.y = (y_max + y_min) / 2
+        deteccao.bbox.center.theta = 0.0
+        deteccao.bbox.size_x = abs(x_max - x_min)
+        deteccao.bbox.size_y = abs(y_max - y_min)
 
-            hipotese = ObjectHypothesisWithPose()
-            hipotese.hypothesis.class_id = nome
-            hipotese.hypothesis.score = confianca
+        hipotese = ObjectHypothesisWithPose()
+        hipotese.hypothesis.class_id = nome
+        hipotese.hypothesis.score = confianca
+        deteccao.results.append(hipotese)
+        return deteccao
 
-            det.results.append(hipotese)
-            saida.detections.append(det)
+    def _registra_resultado(self, validas, descartadas):
+        """Registra o resumo das detecções com limite de frequência."""
+        if validas:
+            melhor = validas[0]
+            for deteccao in validas[1:]:
+                if deteccao[4] > melhor[4]:
+                    melhor = deteccao
+            mensagem = (
+                f'{len(validas)} detecções válidas publicadas; '
+                f'melhor: {melhor[5]} ({melhor[4]:.2f})'
+            )
+        else:
+            mensagem = '0 detecções válidas publicadas; melhor: nenhuma'
 
-        self.publicador.publish(saida)
+        self.get_logger().info(
+            mensagem, throttle_duration_sec=self.intervalo_log_s
+        )
+        if descartadas > 0:
+            self.get_logger().warning(
+                f'{descartadas} caixas brutas descartadas pelo filtro geométrico',
+                throttle_duration_sec=self.intervalo_log_s,
+            )
 
 
 def main(args=None):
-    """
-    Inicializa o ROS 2, roda o :class:`NoDetector` e encerra ao sair.
-
-    :param args: Argumentos de linha de comando repassados ao ``rclpy``.
-    """
+    """Inicia o nó detector e encerra o ROS 2 ao sair."""
     rclpy.init(args=args)
     no = NoDetector()
     try:
