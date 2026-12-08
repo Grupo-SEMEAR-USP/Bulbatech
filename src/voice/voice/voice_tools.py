@@ -1,4 +1,5 @@
 import os
+import subprocess
 import wave
 import pydub
 import numpy as np
@@ -11,20 +12,13 @@ def resolve_path(path:str) -> str:
         return path
     return os.path.join(get_package_share_directory("voice"), path)
 
-def play_wav(path: str) -> None:
-    """Toca wav (bloqueia até terminar)"""
-    with wave.open(path, "rb") as wf:
-        sample_rate = wf.getframerate()
-        n_channels = wf.getnchannels()
-        audio = wf.readframes(wf.getnframes())
-        audio_np = np.frombuffer(audio, dtype=np.int16)
-
-        if n_channels == 2:
-            audio_np = audio_np.reshape(-1, 2)
-        audio_np = audio_np.astype(np.float32) / 32768.0
-        
-        sd.play(audio_np, sample_rate)
-        sd.wait()
+def play_wav(path: str, device: str = "") -> None:
+    """Toca wav via ALSA (bloqueia até terminar)"""
+    cmd = ["aplay", "-q"]
+    if device:
+        cmd.extend(["-D", device])
+    cmd.append(path)
+    subprocess.run(cmd, check=True)
 
 def load_mp3(path: str):
     """Retorna (array float32 normalizado, frame_rate)."""
