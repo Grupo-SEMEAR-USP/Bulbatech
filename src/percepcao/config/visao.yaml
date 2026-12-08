@@ -17,7 +17,7 @@ no_detector:
     aspect_ratio_min: 0.60
     aspect_ratio_max: 1.65
     area_min_norm: 0.0004
-    y_min_norm: 0.20
+    y_min_norm: 0.05
 
 no_localizador:
   ros__parameters:
@@ -39,10 +39,10 @@ no_controlador:
     perdidos_para_soltar: 5
     ganho_angular: 1.0
     velocidade_linear: 0.1
-    limiar_perto_liga: 0.30
-    limiar_perto_desliga: 0.25
+    limiar_perto_liga: 0.18
+    limiar_perto_desliga: 0.14
     vel_busca_angular: 0.35
-    timeout_seguranca_s: 0.5
+    timeout_seguranca_s: 2.0
     usar_pose_3d: true
     distancia_captura_m: 0.0
     ganho_angular_3d: 1.0
