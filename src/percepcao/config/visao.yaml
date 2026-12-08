@@ -26,9 +26,9 @@ no_localizador:
     centro_x_px: 320.0
     centro_y_px: 240.0
     classe_alvo_padrao: ""
-    offset_x_m: 0.0
-    offset_y_m: 0.0
-    offset_z_m: 0.0
+    offset_x_m: 0.0689
+    offset_y_m: 0.0489
+    offset_z_m: -0.0140
 
 no_controlador:
   ros__parameters:
