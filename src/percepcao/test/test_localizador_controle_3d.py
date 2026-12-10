@@ -1,11 +1,20 @@
-"""Testes das funcoes puras do localizador e do controle 3D."""
+"""Testes do localizador, do controle 3D, dos timeouts e da resolucao."""
 
 from types import SimpleNamespace
 
+from percepcao.no_controlador import comando_seguindo_2d
 from percepcao.no_controlador import comando_seguindo_3d
+from percepcao.no_controlador import NoControlador
+from percepcao.no_localizador import centro_efetivo_px
 from percepcao.no_localizador import estima_pose_garra
+from percepcao.no_localizador import NoLocalizadorAlvo
 from percepcao.no_localizador import seleciona_deteccao
 import pytest
+import rclpy
+from sensor_msgs.msg import Image
+from vision_msgs.msg import Detection2D
+from vision_msgs.msg import Detection2DArray
+from vision_msgs.msg import ObjectHypothesisWithPose
 
 FOCO_PX = 600.0
 LADO_REAL_M = 0.03
@@ -148,3 +157,214 @@ def test_comando_3d_z_zero_nao_divide_por_zero():
     """Com z = 0, usa o minimo de 1e-3 m no divisor."""
     linear_x, angular_z = comando_seguindo_3d(0.001, 0.0, 1.0, 0.1)
     assert angular_z == pytest.approx(-1.0)
+
+
+class RelogioFalso:
+    """Controla o tempo lido pelo controlador nos testes."""
+
+    def __init__(self):
+        """Inicia o relogio em zero segundo."""
+        self.agora_s = 0.0
+
+    def agora(self):
+        """Retorna o tempo simulado em segundos."""
+        return self.agora_s
+
+
+class LoggerFalso:
+    """Guarda logs informativos e avisos."""
+
+    def __init__(self):
+        """Inicia as listas de logs vazias."""
+        self.infos = []
+        self.avisos = []
+
+    def info(self, mensagem, **opcoes):
+        """Guarda um log informativo."""
+        self.infos.append(mensagem)
+
+    def warning(self, mensagem, **opcoes):
+        """Guarda um aviso."""
+        self.avisos.append(mensagem)
+
+    def retorna_logger(self):
+        """Retorna este logger no lugar do logger do no."""
+        return self
+
+
+class PublicadorFalso:
+    """Guarda as mensagens publicadas."""
+
+    def __init__(self):
+        """Inicia sem mensagens."""
+        self.mensagens = []
+
+    def publish(self, msg):
+        """Guarda uma mensagem publicada."""
+        self.mensagens.append(msg)
+
+
+@pytest.fixture
+def ros():
+    """Inicia e encerra o contexto ROS 2 de cada teste."""
+    rclpy.init()
+    yield
+    rclpy.shutdown()
+
+
+def _mensagem_deteccoes(classe=None, cx_px=320.0, lado_px=40.0):
+    """Monta /visao/deteccoes vazia ou com uma deteccao."""
+    msg = Detection2DArray()
+    if classe is None:
+        return msg
+    deteccao = Detection2D()
+    deteccao.bbox.center.position.x = cx_px
+    deteccao.bbox.center.position.y = 240.0
+    deteccao.bbox.size_x = lado_px
+    deteccao.bbox.size_y = lado_px
+    hipotese = ObjectHypothesisWithPose()
+    hipotese.hypothesis.class_id = classe
+    hipotese.hypothesis.score = 0.9
+    deteccao.results.append(hipotese)
+    msg.detections.append(deteccao)
+    return msg
+
+
+def _controlador_em_busca():
+    """Cria um controlador com relogio falso buscando SOL."""
+    no = NoControlador()
+    relogio = RelogioFalso()
+    no._agora_s = relogio.agora
+    no._inicia_busca('SOL')
+    return no, relogio
+
+
+def _trava_no_sol(no, relogio):
+    """Envia deteccoes validas ate o controlador travar."""
+    for _ in range(no.deteccoes_para_travar):
+        no.ao_receber_deteccoes(_mensagem_deteccoes('SOL'))
+        no.verifica_seguranca()
+        relogio.agora_s += 0.2
+
+
+def _envia_listas_vazias(no, relogio, segundos):
+    """Envia [] a cada 0.2 s e roda o timer de seguranca."""
+    passos = int(round(segundos / 0.2))
+    for _ in range(passos):
+        no.ao_receber_deteccoes(_mensagem_deteccoes())
+        no.verifica_seguranca()
+        relogio.agora_s += 0.2
+
+
+def test_listas_vazias_soltam_seguindo_para_procurando(ros):
+    """Solta o alvo apos 2.0 s de [] e volta a PROCURANDO."""
+    no, relogio = _controlador_em_busca()
+    no.perdidos_para_soltar = 1000
+    _trava_no_sol(no, relogio)
+    assert no.modo == 'SEGUINDO'
+
+    _envia_listas_vazias(no, relogio, 1.6)
+    assert no.modo == 'SEGUINDO'
+
+    _envia_listas_vazias(no, relogio, 1.0)
+    assert no.modo == 'PROCURANDO'
+    assert no.travado is False
+    assert no.cx_filtrado is None
+    no.destroy_node()
+
+
+def test_listas_vazias_nao_param_procurando(ros):
+    """Mantem PROCURANDO enquanto chegam [] por mais de 2.0 s."""
+    no, relogio = _controlador_em_busca()
+    _envia_listas_vazias(no, relogio, 4.0)
+    assert no.modo == 'PROCURANDO'
+    no.destroy_node()
+
+
+def test_silencio_do_sensor_entra_em_parado(ros):
+    """Para quando /visao/deteccoes fica em silencio por mais de 2.0 s."""
+    no, relogio = _controlador_em_busca()
+    _trava_no_sol(no, relogio)
+    relogio.agora_s += 2.2
+    no.verifica_seguranca()
+    assert no.modo == 'PARADO'
+    no.destroy_node()
+
+
+def test_comando_2d_usa_largura_real():
+    """Usa o centro de 1280 px para calcular o erro."""
+    linear_x, angular_z = comando_seguindo_2d(960.0, 1280.0, 1.0, 0.1)
+    assert linear_x == pytest.approx(0.1)
+    assert angular_z == pytest.approx(-0.5)
+
+
+def test_comando_2d_largura_invalida_nao_divide_por_zero():
+    """Nao gera ZeroDivisionError com largura <= 0."""
+    linear_x, angular_z = comando_seguindo_2d(0.0, 0.0, 1.0, 0.1)
+    assert linear_x == pytest.approx(0.1)
+    assert angular_z == pytest.approx(1.0)
+
+
+def test_controlador_le_resolucao_e_ignora_invalida(ros):
+    """Troca para 1280x720 e mantem o valor com dimensoes <= 0."""
+    no = NoControlador()
+    assert no.largura_imagem_px == pytest.approx(640.0)
+    assert no.altura_imagem_px == pytest.approx(480.0)
+    no.ao_receber_imagem(Image(width=1280, height=720))
+    no.ao_receber_imagem(Image(width=0, height=0))
+    assert no.largura_imagem_px == pytest.approx(1280.0)
+    assert no.altura_imagem_px == pytest.approx(720.0)
+    no.destroy_node()
+
+
+def test_centro_efetivo_escala_para_1280x720():
+    """Escala o centro 320x240 para 640x360."""
+    centro = centro_efetivo_px(320.0, 240.0, 1280.0, 720.0)
+    assert centro == pytest.approx((640.0, 360.0))
+
+
+def test_centro_efetivo_fallback_com_dimensao_invalida():
+    """Mantem o centro configurado com dimensoes <= 0."""
+    assert centro_efetivo_px(320.0, 240.0, 0.0, 720.0) == (320.0, 240.0)
+    assert centro_efetivo_px(320.0, 240.0, 1280.0, -1.0) == (320.0, 240.0)
+
+
+def test_localizador_usa_centro_da_resolucao_real(ros):
+    """Calcula x = 0.32 m para cx = 960 em um quadro 1280x720."""
+    no = NoLocalizadorAlvo()
+    no.lado_real_m = LADO_REAL_M
+    no.foco_px = FOCO_PX
+    no.pub_pose = PublicadorFalso()
+    no.ao_receber_imagem(Image(width=1280, height=720))
+    no.ao_receber_imagem(Image(width=0, height=0))
+    no.ao_receber_deteccoes(_mensagem_deteccoes('SOL', 960.0, 30.0))
+    posicao = no.pub_pose.mensagens[0].pose.position
+    assert posicao.x == pytest.approx(0.32)
+    assert posicao.z == pytest.approx(0.6)
+    no.destroy_node()
+
+
+def test_localizador_nome_e_aviso_sem_foco(ros, monkeypatch):
+    """Usa o nome no_localizador e avisa que o fallback 2D segue ativo."""
+    logger = LoggerFalso()
+    monkeypatch.setattr(NoLocalizadorAlvo, 'get_logger', logger.retorna_logger)
+    no = NoLocalizadorAlvo()
+    assert no.get_name() == 'no_localizador'
+    assert no.foco_px == pytest.approx(0.0)
+    assert len(logger.avisos) == 1
+    assert '/alvo/pose' in logger.avisos[0]
+    assert 'fallback 2D' in logger.avisos[0]
+    no.ao_receber_deteccoes(_mensagem_deteccoes('SOL'))
+    no.destroy_node()
+
+
+def test_controlador_avisa_sem_distancia_captura(ros, monkeypatch):
+    """Avisa que a captura 3D esta inativa e segue no fallback 2D."""
+    logger = LoggerFalso()
+    monkeypatch.setattr(NoControlador, 'get_logger', logger.retorna_logger)
+    no = NoControlador()
+    assert no.distancia_captura_m == pytest.approx(0.0)
+    assert len(logger.avisos) == 1
+    assert 'Captura 3D inativa' in logger.avisos[0]
+    assert 'fallback 2D' in logger.avisos[0]
+    no.destroy_node()

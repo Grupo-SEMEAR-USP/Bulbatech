@@ -58,6 +58,7 @@ class NoDetector(Node):
         self.bridge = CvBridge()
         self._declara_parametros()
         parametros = self._carrega_parametros()
+        self._registra_parametros()
         self._cria_detector(*parametros)
         self._cria_comunicacao()
 
@@ -71,7 +72,7 @@ class NoDetector(Node):
         self.declare_parameter('aspect_ratio_min', 0.60)
         self.declare_parameter('aspect_ratio_max', 1.65)
         self.declare_parameter('area_min_norm', 0.0004)
-        self.declare_parameter('y_min_norm', 0.20)
+        self.declare_parameter('y_min_norm', 0.05)
         self.declare_parameter('intervalo_log_s', 2.0)
 
     def _valor_parametro(self, nome):
@@ -83,18 +84,36 @@ class NoDetector(Node):
         caminho_repo = self._valor_parametro('caminho_repo').string_value
         caminho_pesos = self._valor_parametro('caminho_pesos').string_value
         repo_bruto = caminho_repo or os.environ.get('YOLOV5_REPO', '~/yolov5')
+        self.caminho_repo = resolve_path(repo_bruto)
+        self.caminho_pesos = resolve_path(caminho_pesos)
+        self.confianca_minima = self._valor_parametro('confianca_minima').double_value
+        self.iou_minimo = self._valor_parametro('iou_minimo').double_value
+        classes = self._valor_parametro('classes_aceitas').string_array_value
+        self.classes_aceitas = list(classes)
         self.aspect_ratio_min = self._valor_parametro('aspect_ratio_min').double_value
         self.aspect_ratio_max = self._valor_parametro('aspect_ratio_max').double_value
         self.area_min_norm = self._valor_parametro('area_min_norm').double_value
         self.y_min_norm = self._valor_parametro('y_min_norm').double_value
         self.intervalo_log_s = self._valor_parametro('intervalo_log_s').double_value
         return (
-            resolve_path(repo_bruto),
-            resolve_path(caminho_pesos),
-            self._valor_parametro('confianca_minima').double_value,
-            self._valor_parametro('iou_minimo').double_value,
-            self._valor_parametro('classes_aceitas').string_array_value,
+            self.caminho_repo,
+            self.caminho_pesos,
+            self.confianca_minima,
+            self.iou_minimo,
+            self.classes_aceitas,
         )
+
+    def _registra_parametros(self):
+        """Registra os parâmetros efetivamente carregados."""
+        mensagem = (
+            f'Detector: repo={self.caminho_repo}, pesos={self.caminho_pesos}, '
+            f'confianca={self.confianca_minima:.2f}, IoU={self.iou_minimo:.2f}, '
+            f'classes={self.classes_aceitas}, '
+            f'proporcao={self.aspect_ratio_min:.2f}-{self.aspect_ratio_max:.2f}, '
+            f'area={self.area_min_norm:.4f}, y_min={self.y_min_norm:.2f}, '
+            f'intervalo_log={self.intervalo_log_s:.1f}s'
+        )
+        self.get_logger().info(mensagem)
 
     def _cria_detector(
         self,

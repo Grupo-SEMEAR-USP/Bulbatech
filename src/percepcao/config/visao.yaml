@@ -23,6 +23,7 @@ no_detector:
 no_localizador:
   ros__parameters:
     lado_real_m: 0.03
+    # Valor seguro: 0.0 desativa /alvo/pose ate a calibracao fisica da camera.
     foco_px: 0.0
     centro_x_px: 320.0
     centro_y_px: 240.0
@@ -44,7 +45,9 @@ no_controlador:
     limiar_perto_desliga: 0.14
     vel_busca_angular: 0.35
     timeout_seguranca_s: 2.0
+    timeout_deteccao_s: 2.0
     usar_pose_3d: true
+    # Valor seguro: 0.0 desativa a captura 3D ate a medicao fisica da garra.
     distancia_captura_m: 0.0
     ganho_angular_3d: 1.0
     zona_morta_x_m: 0.0

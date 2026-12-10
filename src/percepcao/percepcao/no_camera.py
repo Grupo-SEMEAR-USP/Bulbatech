@@ -28,6 +28,7 @@ class NoCamera(Node):
         self.captura = cv.VideoCapture(indice)
         self.captura.set(cv.CAP_PROP_FRAME_WIDTH, largura)
         self.captura.set(cv.CAP_PROP_FRAME_HEIGHT, altura)
+        self.captura.set(cv.CAP_PROP_FPS, fps)
 
         if not self.captura.isOpened():
             self.get_logger().error(f'Nao foi possivel abrir a camera {indice}.')

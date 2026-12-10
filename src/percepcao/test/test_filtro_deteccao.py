@@ -13,7 +13,7 @@ ALTURA = 480
 ASPECT_MIN = 0.60
 ASPECT_MAX = 1.65
 AREA_MIN = 0.0004
-Y_MIN = 0.20
+Y_MIN = 0.05
 
 
 def _valida(x_min, y_min, x_max, y_max):
@@ -62,9 +62,14 @@ def test_rejeita_area_minima():
     assert _valida(320, 240, 328, 248) is False
 
 
+def test_aceita_borda_vertical_exata():
+    """Aceita caixa cuja borda superior está exatamente em 0.05."""
+    assert _valida(300, 24, 360, 84) is True
+
+
 def test_rejeita_roi_vertical_superior():
-    """Rejeita caixa no topo do quadro (caso neg_lote03_corredor)."""
-    assert _valida(300, 10, 360, 70) is False
+    """Rejeita caixa um pixel antes da borda vertical mínima."""
+    assert _valida(300, 23, 360, 83) is False
 
 
 def test_rejeita_largura_invalida():
