@@ -16,13 +16,11 @@ class TTSNode(Node):
         self.declare_parameter("voice_model", "")
         self.declare_parameter("voice_config", "")
         self.declare_parameter("output_wav", "/tmp/resposta.wav")
+        self.declare_parameter("output_device", "plughw:MAX98357A,0")
 
         #Configuração Piper
         self._output = self.get_parameter("output_wav").value
-        # self._voice = PiperVoice.load(
-        #     self.get_parameter("voice_model").value,
-        #     config_path=self.get_parameter("voice_config").value,
-        # )
+        self._device = self.get_parameter("output_device").value
         self._voice = PiperVoice.load(
             resolve_path(self.get_parameter("voice_model").value),
             config_path=resolve_path(self.get_parameter("voice_config").value),
@@ -63,7 +61,7 @@ class TTSNode(Node):
     def _falar(self, texto: str):
         with wave.open(self._output, "wb") as wav_file:
             self._voice.synthesize_wav(texto, wav_file)
-        play_wav(self._output)
+        play_wav(self._output, self._device)
 
 
 def main(args=None):

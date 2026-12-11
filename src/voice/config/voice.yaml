@@ -14,6 +14,12 @@ stt_node:
       - "bom dia"
       - "desligar"
       - "sabedoria"
+      - "sol"
+      - "nuvem"
+      - "procurar"
+      - "buscar"
+      - "parar"
+      - "missao"
       - "[unk]"
   
 tts_node:
@@ -21,3 +27,4 @@ tts_node:
     voice_model: "models/voiceModel/pt_BR-jeff-medium.onnx"
     voice_config: "models/voiceModel/pt_BR-jeff-medium.onnx.json"
     voice_files: "voiceFiles"
+    output_device: "plughw:MAX98357A,0"
