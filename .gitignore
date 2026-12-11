@@ -45,3 +45,19 @@ models/
 
 # Legado
 src/compV
+
+# Kiro local
+.kiro/
+.kiroignore
+
+# Graphify (grafo gerado da base de codigo)
+graphify-out/
+
+# Backups locais de pesos e resumos de sessao
+weights_backup/
+resumo_*.md
+report_kiro.md
+
+# Docs locais e dumps
+docs/
+extracao_src.txt
