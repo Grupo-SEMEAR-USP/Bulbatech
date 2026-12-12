@@ -32,7 +32,7 @@ no_localizador:
     # +X direita, +Y baixo, +Z frente. Pose publicada: x_garra = x_cam - offset_garra_x_m.
     offset_garra_x_m: 0.0689
     offset_garra_y_m: 0.0489
-    offset_garra_z_m: 0.026
+    offset_garra_z_m: 0.046
 
 no_controlador:
   ros__parameters:
@@ -46,7 +46,7 @@ no_controlador:
     timeout_deteccao_s: 2.0
     usar_pose_3d: true
     # Deve ser igual ao offset_garra_z_m do no_localizador: z_cam = z_garra + offset.
-    offset_garra_z_m: 0.026
+    offset_garra_z_m: 0.046
 
     # Comandos normalizados -1.0..1.0 enviados direto em /cmd_vel (firmware ESP32).
     vel_angular_busca_radps: 0.35
