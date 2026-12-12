@@ -1,13 +1,22 @@
-"""No controlador de percepcao: busca alvo e segue com controle proporcional."""
+"""No controlador de percepcao: busca, aproxima e captura o alvo com a ESP32."""
+
+import math
+import statistics
 
 from geometry_msgs.msg import PoseStamped
 from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy
+from rclpy.qos import QoSProfile
+from rclpy.qos import ReliabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool
+from std_msgs.msg import Int32MultiArray
 from std_msgs.msg import String
 from vision_msgs.msg import Detection2DArray
+
+ESTADOS_COM_VISAO = ('PROCURANDO', 'APROXIMANDO')
 
 
 def comando_seguindo_3d(x_m, z_m, ganho_angular_3d, velocidade_linear, zona_morta_x_m=0.0):
@@ -26,37 +35,164 @@ def comando_seguindo_2d(cx_px, largura_img_px, ganho_angular, velocidade_linear)
     return (velocidade_linear, -ganho_angular * erro)
 
 
+def limita_unitario(valor):
+    """Limita um comando ao intervalo -1.0..1.0 aceito pelo firmware."""
+    return max(-1.0, min(1.0, float(valor)))
+
+
+def pose_no_gatilho(x_garra_m, z_cam_m, zona_min_m, zona_max_m, tolerancia_lateral_m):
+    """Indica se a pose esta na zona de deteccao e alinhada com a garra."""
+    if z_cam_m < zona_min_m or z_cam_m > zona_max_m:
+        return False
+    return abs(x_garra_m) <= tolerancia_lateral_m
+
+
+def mediana_pose(amostras):
+    """Retorna a mediana (x, z) de uma lista de amostras (x, z), ou None."""
+    if not amostras:
+        return None
+    lista_x = []
+    lista_z = []
+    for x_m, z_m in amostras:
+        lista_x.append(x_m)
+        lista_z.append(z_m)
+    return (statistics.median(lista_x), statistics.median(lista_z))
+
+
+def calcula_correcao_angular(x_latch_m, z_latch_m, tolerancia_m, vel_efetiva_radps):
+    """Retorna (theta, tempo_s) do giro que alinha a garra ao alvo travado."""
+    if abs(x_latch_m) <= tolerancia_m:
+        return (0.0, 0.0)
+    theta = math.atan2(x_latch_m, z_latch_m)
+    if vel_efetiva_radps <= 0.0:
+        return (theta, 0.0)
+    return (theta, abs(theta) / vel_efetiva_radps)
+
+
+def calcula_avanco_cego(x_latch_m, z_latch_m, margem_m, vel_efetiva_mps):
+    """Retorna (distancia_m, tempo_s) do avanco em linha reta ate o alvo."""
+    distancia = max(0.0, math.hypot(x_latch_m, z_latch_m) - margem_m)
+    if vel_efetiva_mps <= 0.0:
+        return (distancia, 0.0)
+    return (distancia, distancia / vel_efetiva_mps)
+
+
+def monta_servos(braco_graus, garra_graus, sensor_graus):
+    """Monta [braco_grande, garra, servo_sensor] em inteiros de 0 a 180 graus."""
+    angulos = []
+    for valor in (braco_graus, garra_graus, sensor_graus):
+        angulos.append(min(180, max(0, int(valor))))
+    return angulos
+
+
 class NoControlador(Node):
-    """Controla busca e seguimento de um alvo detectado pela visao."""
+    """Controla busca, aproximacao, avanco cego e captura do alvo."""
 
     def __init__(self):
         """Declara parâmetros e inicia o controlador."""
         super().__init__('no_controlador')
         self._declara_parametros()
+        self._declara_parametros_captura()
         self._carrega_parametros()
-        self._declara_parametros_3d()
+        self._carrega_parametros_captura()
         self._inicia_estado()
         self._cria_comunicacao()
         self._registra_parametros()
 
     def _declara_parametros(self):
-        """Declara os parâmetros do controle 2D e dos timeouts."""
+        """Declara os parâmetros de busca, aproximação e timeouts."""
         self.declare_parameter('largura_imagem_px', 640.0)
         self.declare_parameter('altura_imagem_px', 480.0)
+        self.declare_parameter('periodo_controle_s', 0.05)
         self.declare_parameter('alfa_ema', 0.4)
         self.declare_parameter('deteccoes_para_travar', 3)
         self.declare_parameter('perdidos_para_soltar', 5)
-        self.declare_parameter('ganho_angular', 1.0)
-        self.declare_parameter('velocidade_linear', 0.1)
-        self.declare_parameter('limiar_perto_liga', 0.18)
-        self.declare_parameter('limiar_perto_desliga', 0.14)
-        self.declare_parameter('vel_busca_angular', 0.35)
         self.declare_parameter('timeout_seguranca_s', 2.0)
         self.declare_parameter('timeout_deteccao_s', 2.0)
+        self.declare_parameter('usar_pose_3d', True)
+        self.declare_parameter('offset_garra_z_m', 0.026)
+        self.declare_parameter('vel_angular_busca_radps', 0.35)
+        self.declare_parameter('velocidade_linear', 0.1)
+        self.declare_parameter('ganho_angular', 1.0)
+        self.declare_parameter('ganho_angular_3d', 1.0)
+
+    def _declara_parametros_captura(self):
+        """Declara os parâmetros da trava de pose, do avanço cego e dos servos."""
+        self.declare_parameter('janela_latch_amostras', 3)
+        self.declare_parameter('zona_deteccao_min_m', 0.18)
+        self.declare_parameter('zona_deteccao_max_m', 0.20)
+        self.declare_parameter('tolerancia_lateral_latch_m', 0.012)
+        self.declare_parameter('tempo_estabilizacao_s', 0.20)
+        self.declare_parameter('tolerancia_angular_lateral_m', 0.004)
+        self.declare_parameter('margem_fundo_garra_m', 0.005)
+        self.declare_parameter('vel_angular_correcao_cmd', 0.35)
+        self.declare_parameter('vel_avanco_cego_mps', 0.30)
+        self.declare_parameter('vel_angular_efetiva_radps', 0.0)
+        self.declare_parameter('vel_linear_efetiva_mps', 0.0)
+        self.declare_parameter('servo_braco_angulo', 90)
+        self.declare_parameter('servo_sensor_angulo', 90)
+        self.declare_parameter('servo_garra_aberta_angulo', 30)
+        self.declare_parameter('servo_garra_fechada_angulo', 110)
+        self.declare_parameter('tempo_fechamento_garra_s', 1.5)
+
+    def _valor(self, nome):
+        """Retorna o valor de um parâmetro declarado."""
+        return self.get_parameter(nome).value
+
+    def _carrega_parametros(self):
+        """Lê os parâmetros de busca, aproximação e timeouts."""
+        self.largura_imagem_px = float(self._valor('largura_imagem_px'))
+        self.altura_imagem_px = float(self._valor('altura_imagem_px'))
+        if self.largura_imagem_px <= 0.0:
+            self.largura_imagem_px = 640.0
+        if self.altura_imagem_px <= 0.0:
+            self.altura_imagem_px = 480.0
+        self.periodo_controle_s = float(self._valor('periodo_controle_s'))
+        if self.periodo_controle_s <= 0.0:
+            self.periodo_controle_s = 0.05
+        self.alfa_ema = float(self._valor('alfa_ema'))
+        self.deteccoes_para_travar = int(self._valor('deteccoes_para_travar'))
+        self.perdidos_para_soltar = int(self._valor('perdidos_para_soltar'))
+        self.timeout_seguranca_s = float(self._valor('timeout_seguranca_s'))
+        self.timeout_deteccao_s = float(self._valor('timeout_deteccao_s'))
+        self.usar_pose_3d = bool(self._valor('usar_pose_3d'))
+        self.offset_garra_z_m = float(self._valor('offset_garra_z_m'))
+        self.vel_angular_busca_radps = float(self._valor('vel_angular_busca_radps'))
+        self.velocidade_linear = float(self._valor('velocidade_linear'))
+        self.ganho_angular = float(self._valor('ganho_angular'))
+        self.ganho_angular_3d = float(self._valor('ganho_angular_3d'))
+
+    def _carrega_parametros_captura(self):
+        """Lê os parâmetros da trava de pose, do avanço cego e dos servos."""
+        self.janela_latch_amostras = max(1, int(self._valor('janela_latch_amostras')))
+        self.zona_deteccao_min_m = float(self._valor('zona_deteccao_min_m'))
+        self.zona_deteccao_max_m = float(self._valor('zona_deteccao_max_m'))
+        self.tolerancia_lateral_latch_m = float(self._valor('tolerancia_lateral_latch_m'))
+        self.tempo_estabilizacao_s = float(self._valor('tempo_estabilizacao_s'))
+        self.tolerancia_angular_lateral_m = float(
+            self._valor('tolerancia_angular_lateral_m')
+        )
+        self.margem_fundo_garra_m = float(self._valor('margem_fundo_garra_m'))
+        self.vel_angular_correcao_cmd = float(self._valor('vel_angular_correcao_cmd'))
+        self.vel_avanco_cego_mps = float(self._valor('vel_avanco_cego_mps'))
+        self.vel_angular_efetiva_radps = float(self._valor('vel_angular_efetiva_radps'))
+        self.vel_linear_efetiva_mps = float(self._valor('vel_linear_efetiva_mps'))
+        self.servo_braco_angulo = int(self._valor('servo_braco_angulo'))
+        self.servo_sensor_angulo = int(self._valor('servo_sensor_angulo'))
+        self.servo_garra_aberta_angulo = int(self._valor('servo_garra_aberta_angulo'))
+        self.servo_garra_fechada_angulo = int(self._valor('servo_garra_fechada_angulo'))
+        self.tempo_fechamento_garra_s = float(self._valor('tempo_fechamento_garra_s'))
 
     def _cria_comunicacao(self):
-        """Cria publicadores, assinaturas e timer de segurança."""
-        self.pub_cmd = self.create_publisher(Twist, '/cmd_vel', 1)
+        """Cria publicadores, assinaturas e o timer de controle."""
+        # Mesmo perfil do rclc_subscription_init_best_effort do firmware.
+        qos_esp32 = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+        self.pub_cmd = self.create_publisher(Twist, '/cmd_vel', qos_esp32)
+        self.pub_servos = self.create_publisher(Int32MultiArray, '/esp32/servos', qos_esp32)
         self.pub_perto = self.create_publisher(Bool, '/alvo/pronto_para_garra', 1)
         self.pub_status = self.create_publisher(String, '/controle/status', 1)
         self.assinatura = self.create_subscription(
@@ -71,91 +207,61 @@ class NoControlador(Node):
         self.assinatura_imagem = self.create_subscription(
             Image, '/camera/imagem', self.ao_receber_imagem, 1
         )
-        self.timer_seguranca = self.create_timer(0.2, self.verifica_seguranca)
+        self.timer_controle = self.create_timer(self.periodo_controle_s, self.ciclo_controle)
 
     def _registra_parametros(self):
-        """Registra os parâmetros efetivamente carregados."""
-        mensagem = (
+        """Registra os parâmetros carregados e avisa sobre velocidades não medidas."""
+        self.get_logger().info(
             f'Controle: resolucao={self.largura_imagem_px:.0f}x'
-            f'{self.altura_imagem_px:.0f}, perto={self.limiar_perto_liga:.2f}/'
-            f'{self.limiar_perto_desliga:.2f}, timeout_sensor='
-            f'{self.timeout_seguranca_s:.1f}s, timeout_alvo='
-            f'{self.timeout_deteccao_s:.1f}s, busca={self.vel_busca_angular:.2f}rad/s, '
-            f'ema={self.alfa_ema:.2f}, trava={self.deteccoes_para_travar}, '
-            f'perdas={self.perdidos_para_soltar}, ganho2d={self.ganho_angular:.2f}, '
-            f'linear={self.velocidade_linear:.2f}, pose3d={self.usar_pose_3d}, '
-            f'distancia3d={self.distancia_captura_m:.2f}, '
-            f'ganho3d={self.ganho_angular_3d:.2f}, zona={self.zona_morta_x_m:.2f}'
+            f'{self.altura_imagem_px:.0f}, periodo={self.periodo_controle_s:.2f}s, '
+            f'timeout_sensor={self.timeout_seguranca_s:.1f}s, '
+            f'timeout_alvo={self.timeout_deteccao_s:.1f}s, '
+            f'busca={self.vel_angular_busca_radps:.2f}, '
+            f'zona=[{self.zona_deteccao_min_m:.3f}, {self.zona_deteccao_max_m:.3f}]m, '
+            f'tol_latch={self.tolerancia_lateral_latch_m:.3f}m, '
+            f'tol_giro={self.tolerancia_angular_lateral_m:.3f}m, '
+            f'giro_cmd={self.vel_angular_correcao_cmd:.2f}, '
+            f'avanco_cmd={self.vel_avanco_cego_mps:.2f}, '
+            f'giro_real={self.vel_angular_efetiva_radps:.3f}rad/s, '
+            f'avanco_real={self.vel_linear_efetiva_mps:.3f}m/s, '
+            f'servos=[{self.servo_braco_angulo}, {self.servo_garra_aberta_angulo}/'
+            f'{self.servo_garra_fechada_angulo}, {self.servo_sensor_angulo}]'
         )
-        self.get_logger().info(mensagem)
-        if self.distancia_captura_m <= 0.0:
+        if not self._velocidades_medidas():
             self.get_logger().warning(
-                'Captura 3D inativa: distancia_captura_m <= 0.0; '
-                'fallback 2D permanece ativo.'
+                'Avanço cego inativo: vel_angular_efetiva_radps ou '
+                'vel_linear_efetiva_mps <= 0.0; o robô para em TRAVANDO_ALVO.'
             )
 
-    def _carrega_parametros(self):
-        """Le todos os parametros declarados para atributos."""
-        self.largura_imagem_px = self.get_parameter(
-            'largura_imagem_px').get_parameter_value().double_value
-        self.altura_imagem_px = self.get_parameter(
-            'altura_imagem_px').get_parameter_value().double_value
-        if self.largura_imagem_px <= 0.0:
-            self.largura_imagem_px = 640.0
-        if self.altura_imagem_px <= 0.0:
-            self.altura_imagem_px = 480.0
-        self.alfa_ema = self.get_parameter(
-            'alfa_ema').get_parameter_value().double_value
-        self.deteccoes_para_travar = self.get_parameter(
-            'deteccoes_para_travar').get_parameter_value().integer_value
-        self.perdidos_para_soltar = self.get_parameter(
-            'perdidos_para_soltar').get_parameter_value().integer_value
-        self.ganho_angular = self.get_parameter(
-            'ganho_angular').get_parameter_value().double_value
-        self.velocidade_linear = self.get_parameter(
-            'velocidade_linear').get_parameter_value().double_value
-        self.limiar_perto_liga = self.get_parameter(
-            'limiar_perto_liga').get_parameter_value().double_value
-        self.limiar_perto_desliga = self.get_parameter(
-            'limiar_perto_desliga').get_parameter_value().double_value
-        self.vel_busca_angular = self.get_parameter(
-            'vel_busca_angular').get_parameter_value().double_value
-        self.timeout_seguranca_s = self.get_parameter(
-            'timeout_seguranca_s').get_parameter_value().double_value
-        self.timeout_deteccao_s = self.get_parameter(
-            'timeout_deteccao_s').get_parameter_value().double_value
-
-    def _declara_parametros_3d(self):
-        """Declara e le os parametros da navegacao 3D por /alvo/pose."""
-        self.declare_parameter('usar_pose_3d', True)
-        self.declare_parameter('distancia_captura_m', 0.0)
-        self.declare_parameter('ganho_angular_3d', 1.0)
-        self.declare_parameter('zona_morta_x_m', 0.0)
-        self.usar_pose_3d = self.get_parameter(
-            'usar_pose_3d').get_parameter_value().bool_value
-        self.distancia_captura_m = self.get_parameter(
-            'distancia_captura_m').get_parameter_value().double_value
-        self.ganho_angular_3d = self.get_parameter(
-            'ganho_angular_3d').get_parameter_value().double_value
-        self.zona_morta_x_m = self.get_parameter(
-            'zona_morta_x_m').get_parameter_value().double_value
+    def _velocidades_medidas(self):
+        """Indica se as velocidades reais do robô foram medidas."""
+        return self.vel_angular_efetiva_radps > 0.0 and self.vel_linear_efetiva_mps > 0.0
 
     def _inicia_estado(self):
         """Zera o estado interno e inicia no modo PARADO."""
-        self.cx_filtrado = None
-        self.tamanho_filtrado = None
-        self.consecutivas = 0
-        self.perdidas = 0
-        self.travado = False
-        self.perto = False
         self.modo = None
         self._altera_modo('PARADO')
         self.classe_alvo = None
+        self._limpa_alvo()
         agora = self._agora_s()
         self.ultima_msg_visao_s = agora
         self.ultima_deteccao_s = agora
         self.pose_3d = None
         self.ultima_pose_s = 0.0
+        self.inicio_etapa_s = agora
+        self.duracao_etapa_s = 0.0
+        self.theta_correcao = 0.0
+        self.aviso_bloqueio_emitido = False
+
+    def _limpa_alvo(self):
+        """Limpa trava, filtro e amostras de pose do alvo."""
+        self.cx_filtrado = None
+        self.tamanho_filtrado = None
+        self.consecutivas = 0
+        self.perdidas = 0
+        self.travado = False
+        self.amostras_pose = []
+        self.latch = None
 
     def _agora_s(self):
         """Retorna o tempo atual em segundos."""
@@ -175,9 +281,14 @@ class NoControlador(Node):
         )
 
     def ao_receber_pose(self, msg):
-        """Guarda a ultima posicao do alvo relativa a garra vinda de /alvo/pose."""
+        """Guarda a pose do alvo na garra e verifica o gatilho da trava."""
         self.pose_3d = msg.pose.position
         self.ultima_pose_s = self._agora_s()
+        if self.modo == 'APROXIMANDO':
+            self._guarda_amostra_pose()
+            self._verifica_gatilho()
+        elif self.modo == 'TRAVANDO_ALVO':
+            self._guarda_amostra_pose()
 
     def ao_receber_imagem(self, msg):
         """Atualiza as dimensões reais do quadro quando forem válidas."""
@@ -194,6 +305,27 @@ class NoControlador(Node):
             return False
         agora = self._agora_s()
         return (agora - self.ultima_pose_s) <= self.timeout_seguranca_s
+
+    def _guarda_amostra_pose(self):
+        """Guarda (x_garra, z_garra) na janela deslizante de amostras."""
+        if not self._pose_3d_ativa():
+            return
+        self.amostras_pose.append((self.pose_3d.x, self.pose_3d.z))
+        while len(self.amostras_pose) > self.janela_latch_amostras:
+            self.amostras_pose.pop(0)
+
+    def _verifica_gatilho(self):
+        """Vai para TRAVANDO_ALVO quando a pose entra na zona de deteccao."""
+        if not self._pose_3d_ativa():
+            return
+        z_cam = self.pose_3d.z + self.offset_garra_z_m
+        if pose_no_gatilho(
+            self.pose_3d.x, z_cam,
+            self.zona_deteccao_min_m, self.zona_deteccao_max_m,
+            self.tolerancia_lateral_latch_m,
+        ):
+            self._publica_cmd(0.0, 0.0)
+            self._inicia_etapa('TRAVANDO_ALVO', self.tempo_estabilizacao_s)
 
     def ao_receber_comando(self, msg):
         """Trata PARAR, BUSCAR:SOL e BUSCAR:NUVEM em /controle/comando."""
@@ -213,38 +345,34 @@ class NoControlador(Node):
             )
 
     def _inicia_busca(self, classe):
-        """Inicia uma busca por uma classe e vai para PROCURANDO."""
+        """Abre a garra, zera o alvo e vai para PROCURANDO."""
         self.classe_alvo = classe
         self._altera_modo('PROCURANDO')
-        self.travado = False
-        self.perto = False
-        self.cx_filtrado = None
-        self.tamanho_filtrado = None
-        self.consecutivas = 0
-        self.perdidas = 0
+        self._limpa_alvo()
         self.pose_3d = None
+        self.aviso_bloqueio_emitido = False
         agora = self._agora_s()
         self.ultima_msg_visao_s = agora
         self.ultima_deteccao_s = agora
+        self._publica_servos(self.servo_garra_aberta_angulo)
         self._publica_status()
-        self._publica_pronto()
+        self._publica_pronto(False)
 
     def _entra_em_parado(self):
         """Zera /cmd_vel e volta ao modo PARADO."""
         self._altera_modo('PARADO')
         self.classe_alvo = None
-        self.travado = False
-        self.perto = False
+        self._limpa_alvo()
         self.pose_3d = None
-        self.pub_cmd.publish(Twist())
+        self._publica_cmd(0.0, 0.0)
         self._publica_status()
-        self._publica_pronto()
+        self._publica_pronto(False)
 
     def ao_receber_deteccoes(self, msg):
         """Atualiza relógios, filtro, travamento e comando do alvo."""
         agora = self._agora_s()
         self.ultima_msg_visao_s = agora
-        if self.modo == 'PARADO':
+        if self.modo not in ESTADOS_COM_VISAO:
             return
         deteccoes = self._filtra_por_classe(msg.detections)
         if not deteccoes:
@@ -254,7 +382,6 @@ class NoControlador(Node):
         det = max(deteccoes, key=self._score_deteccao)
         self._atualiza_filtro(det)
         self._atualiza_travamento()
-        self._atualiza_perto()
         self.publica_comando()
 
     def _filtra_por_classe(self, deteccoes):
@@ -292,24 +419,6 @@ class NoControlador(Node):
         if self.consecutivas >= self.deteccoes_para_travar:
             self.travado = True
 
-    def _atualiza_perto(self):
-        """Marca se o alvo esta perto pela pose 3D ou pela histerese 2D."""
-        if self._pose_3d_ativa() and self.distancia_captura_m > 0.0:
-            self.perto = self._perto_por_pose_3d()
-            return
-        if self.tamanho_filtrado > self.limiar_perto_liga:
-            self.perto = True
-        elif self.tamanho_filtrado < self.limiar_perto_desliga:
-            self.perto = False
-
-    def _perto_por_pose_3d(self):
-        """Indica se o alvo esta na distancia de captura e alinhado com a garra."""
-        if self.pose_3d.z > self.distancia_captura_m:
-            return False
-        if self.zona_morta_x_m > 0.0:
-            return abs(self.pose_3d.x) <= self.zona_morta_x_m
-        return True
-
     def registra_perda(self):
         """Conta perdas e solta o alvo apos o limite de perdas."""
         self.consecutivas = 0
@@ -320,60 +429,161 @@ class NoControlador(Node):
 
     def _solta_alvo(self):
         """Limpa a trava e os valores filtrados do alvo."""
-        self.travado = False
-        self.perto = False
-        self.cx_filtrado = None
-        self.tamanho_filtrado = None
-        self.consecutivas = 0
-        self.perdidas = 0
+        self._limpa_alvo()
 
     def publica_comando(self):
-        """Publica /cmd_vel conforme o modo e atualiza status/pronto."""
-        if self.perto and self.travado:
-            self._chega_no_alvo()
-            return
-        cmd = Twist()
+        """Publica /cmd_vel de PROCURANDO ou APROXIMANDO e o status."""
         if self.travado:
-            self._altera_modo('SEGUINDO')
-            cmd = self._comando_seguindo()
+            self._altera_modo('APROXIMANDO')
+            linear_x, angular_z = self._comando_aproximando()
         else:
             self._altera_modo('PROCURANDO')
-            cmd.angular.z = self.vel_busca_angular
-        self.pub_cmd.publish(cmd)
+            self.amostras_pose = []
+            linear_x = 0.0
+            angular_z = self.vel_angular_busca_radps
+        self._publica_cmd(linear_x, angular_z)
         self._publica_status()
-        self._publica_pronto()
 
-    def _comando_seguindo(self):
-        """Monta o Twist com controle proporcional angular e avanco linear (3D ou 2D)."""
-        cmd = Twist()
+    def _comando_aproximando(self):
+        """Retorna (linear_x, angular_z): 3D pela pose ou alinhamento 2D parado."""
         if self._pose_3d_ativa():
-            linear_x, angular_z = comando_seguindo_3d(
-                self.pose_3d.x, self.pose_3d.z, self.ganho_angular_3d,
-                self.velocidade_linear, self.zona_morta_x_m)
-            cmd.linear.x = linear_x
-            cmd.angular.z = angular_z
-            return cmd
-        linear_x, angular_z = comando_seguindo_2d(
+            return comando_seguindo_3d(
+                self.pose_3d.x, self.pose_3d.z,
+                self.ganho_angular_3d, self.velocidade_linear,
+            )
+        # Fallback 2D: alinha pela caixa sem avancar, pois nao ha distancia.
+        _, angular_z = comando_seguindo_2d(
             self.cx_filtrado,
             self.largura_imagem_px,
             self.ganho_angular,
             self.velocidade_linear,
         )
-        cmd.linear.x = linear_x
-        cmd.angular.z = angular_z
-        return cmd
+        return (0.0, angular_z)
+
+    def ciclo_controle(self):
+        """Executa os watchdogs de visão ou a etapa temporizada atual."""
+        if self.modo in ESTADOS_COM_VISAO:
+            self.verifica_seguranca()
+        elif self.modo == 'TRAVANDO_ALVO':
+            self._ciclo_travando()
+        elif self.modo == 'CORRECAO_ANGULAR':
+            self._ciclo_correcao()
+        elif self.modo == 'AVANCO_CEGO':
+            self._ciclo_avanco()
+        elif self.modo == 'FECHANDO_GARRA':
+            self._ciclo_fechando()
+
+    def _inicia_etapa(self, modo, duracao_s):
+        """Entra em uma etapa temporizada e publica o status."""
+        self._altera_modo(modo)
+        self.inicio_etapa_s = self._agora_s()
+        self.duracao_etapa_s = max(0.0, duracao_s)
+        self._publica_status()
+
+    def _etapa_terminou(self):
+        """Indica se a etapa temporizada atual chegou ao fim."""
+        return self._agora_s() - self.inicio_etapa_s >= self.duracao_etapa_s
+
+    def _ciclo_travando(self):
+        """Mantém o robô parado e grava a mediana da pose ao fim da estabilização."""
+        self._publica_cmd(0.0, 0.0)
+        if not self._etapa_terminou():
+            return
+        if self.latch is None:
+            self.latch = mediana_pose(self.amostras_pose)
+            if self.latch is None:
+                self.get_logger().warning('Trava sem amostras de pose: parando.')
+                self._entra_em_parado()
+                return
+            self.get_logger().info(
+                f'Alvo travado: x={self.latch[0]:.4f} m, z={self.latch[1]:.4f} m.'
+            )
+        if not self._velocidades_medidas():
+            self._avisa_bloqueio()
+            return
+        self._inicia_correcao()
+
+    def _avisa_bloqueio(self):
+        """Avisa uma vez que o avanço cego está bloqueado."""
+        if self.aviso_bloqueio_emitido:
+            return
+        self.aviso_bloqueio_emitido = True
+        self.get_logger().warning(
+            'Avanço cego bloqueado: velocidades efetivas <= 0.0; '
+            'robô parado em TRAVANDO_ALVO.'
+        )
+
+    def _inicia_correcao(self):
+        """Inicia o giro de correção ou pula direto para o avanço cego."""
+        theta, tempo_s = calcula_correcao_angular(
+            self.latch[0], self.latch[1],
+            self.tolerancia_angular_lateral_m, self.vel_angular_efetiva_radps,
+        )
+        if tempo_s <= 0.0:
+            self._inicia_avanco()
+            return
+        self.theta_correcao = theta
+        self._inicia_etapa('CORRECAO_ANGULAR', tempo_s)
+        self.get_logger().info(f'Correção angular: {theta:.4f} rad em {tempo_s:.2f} s.')
+        self._publica_giro_correcao()
+
+    def _ciclo_correcao(self):
+        """Publica o giro de correção até o tempo calculado acabar."""
+        if self._etapa_terminou():
+            self._inicia_avanco()
+            return
+        self._publica_giro_correcao()
+
+    def _publica_giro_correcao(self):
+        """Publica o giro no sentido do alvo (esquerda > 0 no firmware)."""
+        if self.theta_correcao > 0.0:
+            self._publica_cmd(0.0, -self.vel_angular_correcao_cmd)
+        else:
+            self._publica_cmd(0.0, self.vel_angular_correcao_cmd)
+
+    def _inicia_avanco(self):
+        """Inicia o avanço cego em linha reta até o fundo da garra."""
+        distancia_m, tempo_s = calcula_avanco_cego(
+            self.latch[0], self.latch[1],
+            self.margem_fundo_garra_m, self.vel_linear_efetiva_mps,
+        )
+        self._inicia_etapa('AVANCO_CEGO', tempo_s)
+        self.get_logger().info(f'Avanço cego: {distancia_m:.4f} m em {tempo_s:.2f} s.')
+        if tempo_s <= 0.0:
+            self._inicia_fechamento()
+            return
+        self._publica_cmd(self.vel_avanco_cego_mps, 0.0)
+
+    def _ciclo_avanco(self):
+        """Publica o avanço em todo ciclo para não disparar o watchdog da ESP32."""
+        if self._etapa_terminou():
+            self._inicia_fechamento()
+            return
+        self._publica_cmd(self.vel_avanco_cego_mps, 0.0)
+
+    def _inicia_fechamento(self):
+        """Para o robô e fecha a garra."""
+        self._publica_cmd(0.0, 0.0)
+        self._inicia_etapa('FECHANDO_GARRA', self.tempo_fechamento_garra_s)
+        self._publica_servos(self.servo_garra_fechada_angulo)
+
+    def _ciclo_fechando(self):
+        """Mantém o robô parado até a garra terminar de fechar."""
+        self._publica_cmd(0.0, 0.0)
+        if self._etapa_terminou():
+            self._chega_no_alvo()
 
     def _chega_no_alvo(self):
         """Para o robo, avisa CHEGOU e volta ao modo PARADO."""
-        self.pub_cmd.publish(Twist())
+        self._publica_cmd(0.0, 0.0)
         self._altera_modo('CHEGOU')
         self._publica_status()
-        self._publica_pronto()
+        self._publica_pronto(True)
         self._entra_em_parado()
 
     def verifica_seguranca(self):
-        """Trata silêncio do sensor e perda temporizada do alvo."""
-        if self.modo not in ('PROCURANDO', 'SEGUINDO'):
+        """Trata silêncio do sensor e perda temporizada do alvo antes da trava."""
+        if self.modo not in ESTADOS_COM_VISAO:
             return
         agora = self._agora_s()
         sem_mensagem = agora - self.ultima_msg_visao_s
@@ -391,15 +601,32 @@ class NoControlador(Node):
             self.get_logger().warning(
                 'Perda do alvo por timeout: retornando para PROCURANDO.'
             )
-            self.publica_comando()
+            self._publica_cmd(0.0, 0.0)
+            self._altera_modo('PROCURANDO')
+            self._publica_status()
 
     def _acompanha_alvo(self):
         """Indica se existe uma trava ou filtro ativo do alvo."""
         return (
-            self.modo == 'SEGUINDO'
+            self.modo == 'APROXIMANDO'
             or self.travado
             or self.cx_filtrado is not None
         )
+
+    def _publica_cmd(self, linear_x, angular_z):
+        """Publica /cmd_vel com os comandos limitados a -1.0..1.0."""
+        cmd = Twist()
+        cmd.linear.x = limita_unitario(linear_x)
+        cmd.angular.z = limita_unitario(angular_z)
+        self.pub_cmd.publish(cmd)
+
+    def _publica_servos(self, angulo_garra):
+        """Publica [braco_grande, garra, servo_sensor] em /esp32/servos."""
+        msg = Int32MultiArray()
+        msg.data = monta_servos(
+            self.servo_braco_angulo, angulo_garra, self.servo_sensor_angulo
+        )
+        self.pub_servos.publish(msg)
 
     def _publica_status(self):
         """Publica o modo atual em /controle/status."""
@@ -407,10 +634,10 @@ class NoControlador(Node):
         status.data = self.modo
         self.pub_status.publish(status)
 
-    def _publica_pronto(self):
-        """Publica se o alvo esta travado e perto."""
+    def _publica_pronto(self, valor):
+        """Publica se a garra capturou o alvo."""
         pronto = Bool()
-        pronto.data = self.travado and self.perto
+        pronto.data = valor
         self.pub_perto.publish(pronto)
 
 

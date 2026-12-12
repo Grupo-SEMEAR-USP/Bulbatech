@@ -1,16 +1,25 @@
-"""Testes do localizador, do controle 3D, dos timeouts e da resolucao."""
+"""Testes do localizador, do controle, dos timeouts e da captura com a ESP32."""
 
+import math
 from types import SimpleNamespace
 
+from geometry_msgs.msg import PoseStamped
+from percepcao.no_controlador import calcula_avanco_cego
+from percepcao.no_controlador import calcula_correcao_angular
 from percepcao.no_controlador import comando_seguindo_2d
 from percepcao.no_controlador import comando_seguindo_3d
+from percepcao.no_controlador import mediana_pose
+from percepcao.no_controlador import monta_servos
 from percepcao.no_controlador import NoControlador
+from percepcao.no_controlador import pose_no_gatilho
 from percepcao.no_localizador import centro_efetivo_px
 from percepcao.no_localizador import estima_pose_garra
 from percepcao.no_localizador import NoLocalizadorAlvo
 from percepcao.no_localizador import seleciona_deteccao
 import pytest
 import rclpy
+from rclpy.qos import HistoryPolicy
+from rclpy.qos import ReliabilityPolicy
 from sensor_msgs.msg import Image
 from vision_msgs.msg import Detection2D
 from vision_msgs.msg import Detection2DArray
@@ -256,20 +265,38 @@ def _envia_listas_vazias(no, relogio, segundos):
         relogio.agora_s += 0.2
 
 
-def test_listas_vazias_soltam_seguindo_para_procurando(ros):
-    """Solta o alvo apos 2.0 s de [] e volta a PROCURANDO."""
+def test_listas_vazias_soltam_aproximando_para_procurando(ros):
+    """Solta o alvo apos 2.0 s de [], zera /cmd_vel e volta a PROCURANDO."""
     no, relogio = _controlador_em_busca()
     no.perdidos_para_soltar = 1000
     _trava_no_sol(no, relogio)
-    assert no.modo == 'SEGUINDO'
+    assert no.modo == 'APROXIMANDO'
 
     _envia_listas_vazias(no, relogio, 1.6)
-    assert no.modo == 'SEGUINDO'
+    assert no.modo == 'APROXIMANDO'
 
-    _envia_listas_vazias(no, relogio, 1.0)
+    no.pub_cmd = PublicadorFalso()
+    relogio.agora_s += 1.0
+    no.verifica_seguranca()
     assert no.modo == 'PROCURANDO'
     assert no.travado is False
     assert no.cx_filtrado is None
+    assert no.pub_cmd.mensagens[-1].linear.x == 0.0
+    assert no.pub_cmd.mensagens[-1].angular.z == 0.0
+    no.destroy_node()
+
+
+def test_fallback_2d_alinha_sem_avancar(ros):
+    """Sem pose 3D, APROXIMANDO so gira pela caixa 2D e nunca trava."""
+    no, relogio = _controlador_em_busca()
+    no.pub_cmd = PublicadorFalso()
+    for _ in range(no.deteccoes_para_travar):
+        no.ao_receber_deteccoes(_mensagem_deteccoes('SOL', cx_px=480.0))
+        relogio.agora_s += 0.2
+    assert no.modo == 'APROXIMANDO'
+    ultimo = no.pub_cmd.mensagens[-1]
+    assert ultimo.linear.x == 0.0
+    assert ultimo.angular.z == pytest.approx(-0.5)
     no.destroy_node()
 
 
@@ -334,6 +361,9 @@ def test_localizador_usa_centro_da_resolucao_real(ros):
     no = NoLocalizadorAlvo()
     no.lado_real_m = LADO_REAL_M
     no.foco_px = FOCO_PX
+    no.offset_garra_x_m = 0.0
+    no.offset_garra_y_m = 0.0
+    no.offset_garra_z_m = 0.0
     no.pub_pose = PublicadorFalso()
     no.ao_receber_imagem(Image(width=1280, height=720))
     no.ao_receber_imagem(Image(width=0, height=0))
@@ -344,27 +374,241 @@ def test_localizador_usa_centro_da_resolucao_real(ros):
     no.destroy_node()
 
 
-def test_localizador_nome_e_aviso_sem_foco(ros, monkeypatch):
-    """Usa o nome no_localizador e avisa que o fallback 2D segue ativo."""
+def test_localizador_nome_e_calibracao_padrao(ros, monkeypatch):
+    """Usa o nome no_localizador e a calibracao 640x480 sem aviso."""
     logger = LoggerFalso()
     monkeypatch.setattr(NoLocalizadorAlvo, 'get_logger', logger.retorna_logger)
     no = NoLocalizadorAlvo()
     assert no.get_name() == 'no_localizador'
-    assert no.foco_px == pytest.approx(0.0)
-    assert len(logger.avisos) == 1
-    assert '/alvo/pose' in logger.avisos[0]
-    assert 'fallback 2D' in logger.avisos[0]
-    no.ao_receber_deteccoes(_mensagem_deteccoes('SOL'))
+    assert no.foco_px == pytest.approx(880.0)
+    assert no.lado_real_m == pytest.approx(0.03)
+    assert (no.offset_garra_x_m, no.offset_garra_y_m, no.offset_garra_z_m) == (
+        pytest.approx(0.0689), pytest.approx(0.0489), pytest.approx(0.026)
+    )
+    assert logger.avisos == []
     no.destroy_node()
 
 
-def test_controlador_avisa_sem_distancia_captura(ros, monkeypatch):
-    """Avisa que a captura 3D esta inativa e segue no fallback 2D."""
+def test_localizador_guarda_com_foco_zero(ros, monkeypatch):
+    """Com foco_px = 0.0 avisa o fallback 2D e nao publica pose."""
+    logger = LoggerFalso()
+    monkeypatch.setattr(NoLocalizadorAlvo, 'get_logger', logger.retorna_logger)
+    no = NoLocalizadorAlvo()
+    no.foco_px = 0.0
+    no._registra_parametros()
+    assert len(logger.avisos) == 1
+    assert '/alvo/pose' in logger.avisos[0]
+    assert 'fallback 2D' in logger.avisos[0]
+    no.pub_pose = PublicadorFalso()
+    no.pub_visivel = PublicadorFalso()
+    no.ao_receber_deteccoes(_mensagem_deteccoes('SOL'))
+    assert no.pub_pose.mensagens == []
+    assert no.pub_visivel.mensagens[-1].data is False
+    no.destroy_node()
+
+
+def test_controlador_avisa_velocidades_nao_medidas(ros, monkeypatch):
+    """Avisa que o avanco cego esta inativo com velocidades efetivas 0.0."""
     logger = LoggerFalso()
     monkeypatch.setattr(NoControlador, 'get_logger', logger.retorna_logger)
     no = NoControlador()
-    assert no.distancia_captura_m == pytest.approx(0.0)
+    assert no.vel_linear_efetiva_mps == pytest.approx(0.0)
     assert len(logger.avisos) == 1
-    assert 'Captura 3D inativa' in logger.avisos[0]
-    assert 'fallback 2D' in logger.avisos[0]
+    assert 'Avanço cego inativo' in logger.avisos[0]
+    assert 'TRAVANDO_ALVO' in logger.avisos[0]
+    no.destroy_node()
+
+
+FOCO_CALIBRADO_PX = 880.0
+OFFSET_GARRA = (0.0689, 0.0489, 0.026)
+
+
+def test_offset_cad_camera_para_garra():
+    """Converte a pose da camera para a garra e preserva z_cam."""
+    # Cubo de 3 cm com 132 px de lado a 880 px de foco fica a 0.20 m da lente.
+    x, y, z = estima_pose_garra(
+        320.0, 240.0, 132.0, 132.0,
+        LADO_REAL_M, FOCO_CALIBRADO_PX, CENTRO_X_PX, CENTRO_Y_PX,
+        OFFSET_GARRA[0], OFFSET_GARRA[1], OFFSET_GARRA[2],
+    )
+    assert x == pytest.approx(-0.0689)
+    assert y == pytest.approx(-0.0489)
+    assert z == pytest.approx(0.174)
+    assert z + OFFSET_GARRA[2] == pytest.approx(0.20)
+
+
+def test_gatilho_da_trava_na_zona_de_deteccao():
+    """Trava so entre 0.18 e 0.20 m de z_cam e com |x| <= 0.012 m."""
+    assert pose_no_gatilho(0.0, 0.18, 0.18, 0.20, 0.012) is True
+    assert pose_no_gatilho(0.012, 0.20, 0.18, 0.20, 0.012) is True
+    assert pose_no_gatilho(0.0, 0.179, 0.18, 0.20, 0.012) is False
+    assert pose_no_gatilho(0.0, 0.201, 0.18, 0.20, 0.012) is False
+    assert pose_no_gatilho(0.013, 0.19, 0.18, 0.20, 0.012) is False
+
+
+def test_mediana_pose_ignora_amostra_ruim():
+    """Usa a mediana de x e de z separadamente."""
+    assert mediana_pose([(0.01, 0.16), (0.50, 0.90), (0.02, 0.17)]) == (0.02, 0.17)
+    assert mediana_pose([]) is None
+
+
+def test_correcao_angular_sentido_e_tolerancia():
+    """Calcula theta = atan2(x, z) fora da tolerancia de 0.004 m."""
+    theta, tempo = calcula_correcao_angular(0.01, 0.164, 0.004, 0.5)
+    assert theta == pytest.approx(math.atan2(0.01, 0.164))
+    assert tempo == pytest.approx(abs(theta) / 0.5)
+    assert calcula_correcao_angular(0.003, 0.164, 0.004, 0.5) == (0.0, 0.0)
+
+
+def test_avanco_cego_desconta_margem():
+    """Desconta a margem do fundo e nunca gera distancia negativa."""
+    distancia, tempo = calcula_avanco_cego(0.0, 0.105, 0.005, 0.05)
+    assert distancia == pytest.approx(0.10)
+    assert tempo == pytest.approx(2.0)
+    assert calcula_avanco_cego(0.0, 0.003, 0.005, 0.05) == (0.0, 0.0)
+
+
+def test_monta_servos_envia_tres_inteiros():
+    """Envia [braco_grande, garra, servo_sensor] limitados a 0..180."""
+    angulos = monta_servos(90, 200.7, -5)
+    assert angulos == [90, 180, 0]
+    for angulo in angulos:
+        assert isinstance(angulo, int)
+
+
+def test_qos_best_effort_compativel_com_micro_ros(ros):
+    """Publica /cmd_vel e /esp32/servos com BEST_EFFORT e KEEP_LAST 1."""
+    no = NoControlador()
+    for publicador, topico in ((no.pub_cmd, '/cmd_vel'), (no.pub_servos, '/esp32/servos')):
+        assert publicador.topic_name == topico
+        qos = publicador.qos_profile
+        assert qos.reliability == ReliabilityPolicy.BEST_EFFORT
+        assert qos.history == HistoryPolicy.KEEP_LAST
+        assert qos.depth == 1
+    no.destroy_node()
+
+
+def _controlador_com_falsos():
+    """Cria um controlador com relogio e publicadores falsos."""
+    no = NoControlador()
+    relogio = RelogioFalso()
+    no._agora_s = relogio.agora
+    no.pub_cmd = PublicadorFalso()
+    no.pub_servos = PublicadorFalso()
+    no.pub_status = PublicadorFalso()
+    no.pub_perto = PublicadorFalso()
+    return no, relogio
+
+
+def _mensagem_pose(x_garra_m, z_garra_m):
+    """Monta /alvo/pose no referencial da garra."""
+    msg = PoseStamped()
+    msg.pose.position.x = x_garra_m
+    msg.pose.position.z = z_garra_m
+    return msg
+
+
+def _roda_ciclos(no, relogio, segundos, passo_s=0.05):
+    """Avanca o relogio e roda o timer de controle."""
+    for _ in range(int(round(segundos / passo_s))):
+        relogio.agora_s += passo_s
+        no.ciclo_controle()
+
+
+def _aproxima_ate_travar(no, relogio):
+    """Busca SOL, trava pela visao e envia poses ate a zona de deteccao."""
+    no._inicia_busca('SOL')
+    _trava_no_sol(no, relogio)
+    assert no.modo == 'APROXIMANDO'
+    no.ao_receber_pose(_mensagem_pose(0.02, 0.224))
+    assert no.modo == 'APROXIMANDO'
+    # z_cam = 0.164 + 0.026 = 0.19 m e |x| = 0.010 m: dispara a trava.
+    no.ao_receber_pose(_mensagem_pose(0.010, 0.164))
+    assert no.modo == 'TRAVANDO_ALVO'
+    # Com o robo parado, novas poses completam a janela de 3 amostras.
+    no.ao_receber_pose(_mensagem_pose(0.010, 0.164))
+    no.ao_receber_pose(_mensagem_pose(0.010, 0.164))
+    assert no.modo == 'TRAVANDO_ALVO'
+
+
+def test_busca_abre_garra_com_tres_inteiros(ros):
+    """Envia [braco, garra aberta, sensor] ao iniciar a busca."""
+    no, _ = _controlador_com_falsos()
+    no._inicia_busca('SOL')
+    assert list(no.pub_servos.mensagens[-1].data) == [90, 30, 90]
+    no.destroy_node()
+
+
+def test_trava_de_pose_zera_cmd_vel(ros):
+    """Ao entrar na zona de 0.18-0.20 m, para o robo em TRAVANDO_ALVO."""
+    no, relogio = _controlador_com_falsos()
+    _aproxima_ate_travar(no, relogio)
+    ultimo = no.pub_cmd.mensagens[-1]
+    assert ultimo.linear.x == 0.0
+    assert ultimo.angular.z == 0.0
+    no.destroy_node()
+
+
+def test_velocidades_nao_medidas_seguram_em_travando(ros):
+    """Com velocidades efetivas 0.0, fica parado em TRAVANDO_ALVO."""
+    no, relogio = _controlador_com_falsos()
+    _aproxima_ate_travar(no, relogio)
+    _roda_ciclos(no, relogio, 3.0)
+    assert no.modo == 'TRAVANDO_ALVO'
+    assert no.latch == pytest.approx((0.010, 0.164))
+    for cmd in no.pub_cmd.mensagens[-10:]:
+        assert cmd.linear.x == 0.0
+        assert cmd.angular.z == 0.0
+    no.destroy_node()
+
+
+def test_captura_completa_imune_a_perda_de_visao(ros):
+    """Corrige, avanca as cegas, fecha a garra e passa por CHEGOU ate PARADO."""
+    no, relogio = _controlador_com_falsos()
+    no.vel_angular_efetiva_radps = 0.5
+    no.vel_linear_efetiva_mps = 0.05
+    _aproxima_ate_travar(no, relogio)
+    _roda_ciclos(no, relogio, 0.25)
+    assert no.modo == 'CORRECAO_ANGULAR'
+    assert no.pub_cmd.mensagens[-1].angular.z == pytest.approx(-0.35)
+
+    _roda_ciclos(no, relogio, 0.15)
+    assert no.modo == 'AVANCO_CEGO'
+    inicio_avanco = len(no.pub_cmd.mensagens)
+    # Avanco de ~3.2 s: maior que os timeouts de visao de 2.0 s, sem nenhuma deteccao.
+    _roda_ciclos(no, relogio, 3.0)
+    assert no.modo == 'AVANCO_CEGO'
+    no.ao_receber_deteccoes(_mensagem_deteccoes())
+    assert no.modo == 'AVANCO_CEGO'
+    avancos = no.pub_cmd.mensagens[inicio_avanco:]
+    assert len(avancos) >= 55
+    for cmd in avancos:
+        assert cmd.linear.x == pytest.approx(0.30)
+        assert cmd.angular.z == 0.0
+
+    _roda_ciclos(no, relogio, 0.3)
+    assert no.modo == 'FECHANDO_GARRA'
+    assert list(no.pub_servos.mensagens[-1].data) == [90, 110, 90]
+    assert no.pub_cmd.mensagens[-1].linear.x == 0.0
+
+    _roda_ciclos(no, relogio, 1.6)
+    estados = [msg.data for msg in no.pub_status.mensagens]
+    assert estados[-2:] == ['CHEGOU', 'PARADO']
+    prontos = [msg.data for msg in no.pub_perto.mensagens]
+    assert prontos[-2:] == [True, False]
+    assert no.modo == 'PARADO'
+    no.destroy_node()
+
+
+def test_parar_interrompe_avanco_cego(ros):
+    """O comando PARAR zera /cmd_vel mesmo durante o avanco cego."""
+    no, relogio = _controlador_com_falsos()
+    no.vel_angular_efetiva_radps = 0.5
+    no.vel_linear_efetiva_mps = 0.05
+    _aproxima_ate_travar(no, relogio)
+    _roda_ciclos(no, relogio, 0.5)
+    assert no.modo == 'AVANCO_CEGO'
+    no.ao_receber_comando(SimpleNamespace(data='PARAR'))
+    assert no.modo == 'PARADO'
+    assert no.pub_cmd.mensagens[-1].linear.x == 0.0
     no.destroy_node()

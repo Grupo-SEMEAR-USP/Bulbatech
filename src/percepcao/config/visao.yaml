@@ -22,32 +22,56 @@ no_detector:
 
 no_localizador:
   ros__parameters:
+    # foco_px e lado_real_m foram calibrados em 640x480.
     lado_real_m: 0.03
-    # Valor seguro: 0.0 desativa /alvo/pose ate a calibracao fisica da camera.
-    foco_px: 0.0
+    foco_px: 880.0
     centro_x_px: 320.0
     centro_y_px: 240.0
     classe_alvo_padrao: ""
-    offset_x_m: 0.0689
-    offset_y_m: 0.0489
-    offset_z_m: -0.0140
+    # Posicao da garra no referencial optico da camera, medida no CAD.
+    # +X direita, +Y baixo, +Z frente. Pose publicada: x_garra = x_cam - offset_garra_x_m.
+    offset_garra_x_m: 0.0689
+    offset_garra_y_m: 0.0489
+    offset_garra_z_m: 0.026
 
 no_controlador:
   ros__parameters:
     largura_imagem_px: 640.0
     altura_imagem_px: 480.0
+    periodo_controle_s: 0.05
     alfa_ema: 0.4
     deteccoes_para_travar: 3
     perdidos_para_soltar: 5
-    ganho_angular: 1.0
-    velocidade_linear: 0.1
-    limiar_perto_liga: 0.18
-    limiar_perto_desliga: 0.14
-    vel_busca_angular: 0.35
     timeout_seguranca_s: 2.0
     timeout_deteccao_s: 2.0
     usar_pose_3d: true
-    # Valor seguro: 0.0 desativa a captura 3D ate a medicao fisica da garra.
-    distancia_captura_m: 0.0
+    # Deve ser igual ao offset_garra_z_m do no_localizador: z_cam = z_garra + offset.
+    offset_garra_z_m: 0.026
+
+    # Comandos normalizados -1.0..1.0 enviados direto em /cmd_vel (firmware ESP32).
+    vel_angular_busca_radps: 0.35
+    velocidade_linear: 0.1
+    ganho_angular: 1.0
     ganho_angular_3d: 1.0
-    zona_morta_x_m: 0.0
+    vel_angular_correcao_cmd: 0.35
+    vel_avanco_cego_mps: 0.30
+
+    # Trava de pose na zona de deteccao.
+    janela_latch_amostras: 3
+    zona_deteccao_min_m: 0.18
+    zona_deteccao_max_m: 0.20
+    tolerancia_lateral_latch_m: 0.012
+    tempo_estabilizacao_s: 0.20
+    tolerancia_angular_lateral_m: 0.004
+    margem_fundo_garra_m: 0.005
+
+    # Velocidades reais medidas no chao. 0.0 e seguro: o robo para em TRAVANDO_ALVO.
+    vel_angular_efetiva_radps: 0.0
+    vel_linear_efetiva_mps: 0.0
+
+    # Servos [braco_grande, garra, servo_sensor] em graus 0..180 (15 ms por grau).
+    servo_braco_angulo: 90
+    servo_sensor_angulo: 90
+    servo_garra_aberta_angulo: 30
+    servo_garra_fechada_angulo: 110
+    tempo_fechamento_garra_s: 1.5

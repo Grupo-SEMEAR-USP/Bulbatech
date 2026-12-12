@@ -29,7 +29,7 @@ def estima_pose_garra(
     lado_real_m, foco_px, centro_x_px, centro_y_px,
     offset_x_m=0.0, offset_y_m=0.0, offset_z_m=0.0,
 ):
-    """Calcula (x, y, z) em metros do alvo no referencial da garra."""
+    """Calcula (x, y, z) do alvo no referencial da garra; z_cam = z + offset_z_m."""
     lado_px = (size_x_px + size_y_px) / 2.0
     if lado_real_m <= 0.0 or foco_px <= 0.0 or lado_px <= 0.0:
         return None
@@ -70,14 +70,14 @@ class NoLocalizadorAlvo(Node):
 
     def _declara_parametros(self):
         """Declara os parametros de calibracao e do alvo."""
-        self.declare_parameter('lado_real_m', 0.0)
-        self.declare_parameter('foco_px', 0.0)
+        self.declare_parameter('lado_real_m', 0.03)
+        self.declare_parameter('foco_px', 880.0)
         self.declare_parameter('centro_x_px', 320.0)
         self.declare_parameter('centro_y_px', 240.0)
         self.declare_parameter('classe_alvo_padrao', '')
-        self.declare_parameter('offset_x_m', 0.0)
-        self.declare_parameter('offset_y_m', 0.0)
-        self.declare_parameter('offset_z_m', 0.0)
+        self.declare_parameter('offset_garra_x_m', 0.0689)
+        self.declare_parameter('offset_garra_y_m', 0.0489)
+        self.declare_parameter('offset_garra_z_m', 0.026)
 
     def _le_parametros(self):
         """Le os parametros declarados para atributos."""
@@ -86,9 +86,9 @@ class NoLocalizadorAlvo(Node):
         self.centro_x_px = self.get_parameter('centro_x_px').value
         self.centro_y_px = self.get_parameter('centro_y_px').value
         self.classe_alvo_padrao = self.get_parameter('classe_alvo_padrao').value
-        self.offset_x_m = self.get_parameter('offset_x_m').value
-        self.offset_y_m = self.get_parameter('offset_y_m').value
-        self.offset_z_m = self.get_parameter('offset_z_m').value
+        self.offset_garra_x_m = self.get_parameter('offset_garra_x_m').value
+        self.offset_garra_y_m = self.get_parameter('offset_garra_y_m').value
+        self.offset_garra_z_m = self.get_parameter('offset_garra_z_m').value
         self.classe_alvo = self.classe_alvo_padrao
 
     def _registra_parametros(self):
@@ -97,8 +97,8 @@ class NoLocalizadorAlvo(Node):
             f'Localizador: lado_real_m={self.lado_real_m:.3f}, '
             f'foco_px={self.foco_px:.1f}, centro=({self.centro_x_px:.1f}, '
             f'{self.centro_y_px:.1f}), classe_padrao={self.classe_alvo_padrao!r}, '
-            f'offsets=({self.offset_x_m:.4f}, {self.offset_y_m:.4f}, '
-            f'{self.offset_z_m:.4f})'
+            f'offsets_garra=({self.offset_garra_x_m:.4f}, '
+            f'{self.offset_garra_y_m:.4f}, {self.offset_garra_z_m:.4f})'
         )
         if self.lado_real_m <= 0.0 or self.foco_px <= 0.0:
             self.get_logger().warning(
@@ -162,7 +162,7 @@ class NoLocalizadorAlvo(Node):
             det.bbox.center.position.x, det.bbox.center.position.y,
             det.bbox.size_x, det.bbox.size_y,
             self.lado_real_m, self.foco_px, centro_x, centro_y,
-            self.offset_x_m, self.offset_y_m, self.offset_z_m,
+            self.offset_garra_x_m, self.offset_garra_y_m, self.offset_garra_z_m,
         )
 
     def _monta_pose(self, cabecalho, posicao):
